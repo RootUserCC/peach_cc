@@ -83,11 +83,11 @@ class RouteTableTests(unittest.TestCase):
     def test_censored_asks_the_maker_then_the_official_mirror_then_dmm_and_javdb_last(self):
         """片商官网是发行方口径，排在官方镜像前；镜像漏收的再问 DMM 自己；javdb 按出口 IP 计配额，排最后。"""
         self.assertEqual(ROUTES['censored'],
-                         ('prestige', 'faleno', 'dahlia', 'makers', 'r18dev', 'dmm', 'avbase', 'javbus', 'javdb'))
+                         ('av01', 'prestige', 'faleno', 'dahlia', 'makers', 'r18dev', 'dmm', 'avbase', 'javbus', 'javdb'))
         self.assertEqual(route_for_code('ABW-220'),
-                         ('prestige', 'r18dev', 'dmm', 'avbase', 'javbus', 'javdb'))
+                         ('av01', 'prestige', 'r18dev', 'dmm', 'avbase', 'javbus', 'javdb'))
         self.assertEqual(route_for_code('SSIS-057'),
-                         ('makers', 'r18dev', 'dmm', 'avbase', 'javbus', 'javdb'))
+                         ('av01', 'makers', 'r18dev', 'dmm', 'avbase', 'javbus', 'javdb'))
 
     def test_amateur_asks_mgstage_first_and_never_the_makers_nor_dmm(self):
         """MGS 素人系由 MGS 自己发行；片商官网对素人号一个请求都不发，DMM 的目录上也没有它们。
@@ -234,7 +234,7 @@ class MakerEvidenceTests(unittest.TestCase):
 class StageTests(unittest.TestCase):
     def test_stages_keep_the_official_sources_apart_and_fold_the_indexes(self):
         """官方那几家逐个成档才短路得了；综合索引那一档整档一起问，经桥的几站也合成一档。"""
-        self.assertEqual(stages_for_code('ABW-220'), ('amane_official', 'r18dev', 'dmm', 'community'))
+        self.assertEqual(stages_for_code('ABW-220'), ('av01', 'amane_official', 'r18dev', 'dmm', 'community'))
         self.assertEqual(stages_for_code('300MIUM-1239'),
                          ('amane_official', 'sougouwiki', 'av_neme', 'community', 'r18dev'))
         self.assertEqual(stages_for_code('040221-001'), ('community', 'amane'))

@@ -1,6 +1,7 @@
 """站点解析器：契约在 `base`，一个站一个模块，全部登记在 `SITE_SOURCES`，各站说明见 `docs/SOURCING.md`。"""
 from __future__ import annotations
 
+from .av01 import AV01, Av01Source
 from .avbase import AVBASE, AVBaseSource
 from .base import (COOLDOWN_ACTIONS, PERMANENT_REASONS, REASON_KINDS, FailureReason, Page, Session,
                    SiteConfig, SiteRecord, SiteSource, SourceFailure, http_failure)
@@ -21,6 +22,7 @@ from .seesaa import SEESAA, WIKI_SOURCES, SeesaaSource
 #: 是它们自己的 `seesaa.WikiPages`；其中两个在素人链上（`metadata_routes.WIKI_STAGE`，经
 #: `LibraryMetadataProvider.wiki` 问），av_name 只由 `scrape_codes` 点名。
 SITE_SOURCES: dict[str, type[SiteSource]] = {
+    AV01.name: Av01Source,
     R18DEV.name: R18DevSource,
     DMM.name: DmmSource,
     ONEPONDO.name: OnePondoSource,
@@ -38,7 +40,7 @@ SITE_SOURCES: dict[str, type[SiteSource]] = {
 
 __all__ = ["COOLDOWN_ACTIONS", "PERMANENT_REASONS", "REASON_KINDS", "SITE_SOURCES", "FailureReason", "Page",
            "Session", "SiteConfig", "SiteRecord", "SiteSource", "SourceFailure", "http_failure",
-           "AVBASE", "DMM", "FC2", "FC2CMADB", "FC2PPVDB", "JAVARCHIVE", "JAVBUS", "JAVDB", "JAVTEN", "ONEPONDO",
+           "AV01", "AVBASE", "DMM", "FC2", "FC2CMADB", "FC2PPVDB", "JAVARCHIVE", "JAVBUS", "JAVDB", "JAVTEN", "ONEPONDO",
            "R18DEV", "SEESAA",
-           "AVBaseSource", "DmmSource", "Fc2Source", "Fc2cmadbSource", "Fc2ppvdbSource", "JavArchiveSource",
+           "Av01Source", "AVBaseSource", "DmmSource", "Fc2Source", "Fc2cmadbSource", "Fc2ppvdbSource", "JavArchiveSource",
            "JavBusSource", "JavDBPublicSource", "JavDBSource", "JavtenSource", "OnePondoSource", "R18DevSource", "SeesaaSource"]

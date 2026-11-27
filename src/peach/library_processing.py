@@ -110,7 +110,8 @@ MISS_TTL_SECONDS = 7 * 24 * 3600
 #: 每分钟 20 页）。参照面：每分钟 40～50 页实测会招来 3～7 天的封 IP，`harvest_directory_links`
 #: 那条批量线仍按 5 秒跑。撞上 403 不再是盲等 24 小时——`scraping_access.FIRST_BLOCKED_PAUSE`
 #: 先停 15 分钟，连着再撞才翻倍，所以这一档收紧的代价是有限且可观测的（docs/SOURCING.md）。
-SOURCE_INTERVALS = {'javdb.com': 3.0, 'jdbstatic.com': 3.0}
+SOURCE_INTERVALS = {'javdb.com': 3.0, 'jdbstatic.com': 3.0,
+                    'www.av01.media': 0.5, 'av01.media': 0.5, 'av01.tv': 0.5}
 #: 按 `SOURCE_INTERVALS` 等的那一份间隔，整个进程共用。想要作品资料采集、新作资料采集、资料处理
 #: 各起各的 provider，间隔若各算各的，几条同时跑时问同一主机的请求就叠在一起，配额照样按
 #: 出口 IP 一份算。补女优资料的 javdb 女优页、详情页视频预告与订阅源取页也等这一份。
@@ -118,6 +119,11 @@ SOURCE_LIMITER = HostLimiter(SOURCE_INTERVALS, default_interval=2.0)
 #: 跨进程共用节拍的主机：独立采集脚本（`scripts/harvest_directory_links.py`）也取 javdb，
 #: 服务启动时让 `SOURCE_LIMITER` 和它共用数据根里的同一个节拍文件（`scripting.SharedSlot`）。
 SHARED_SOURCE_HOSTS = ('javdb.com',)
+
+
+#: 静态封面 CDN（DMM AWS / pics 图床）只传静态 JPEG，拉尺寸与原图不必按网页爬取的 2 秒间隔等待。
+COVER_CDN_INTERVALS = {'awsimgsrc.dmm.com': 0.2, 'pics.dmm.co.jp': 0.2}
+COVER_CDN_LIMITER = HostLimiter({**SOURCE_INTERVALS, **COVER_CDN_INTERVALS}, default_interval=2.0)
 
 
 def share_source_limits(state_root) -> None:
@@ -131,7 +137,7 @@ _NO_WAIT = HostLimiter({}, default_interval=0.0)
 #: 一个 provider 里每个认人 Wiki 的请求上限。一部片至多十几页，真正的闸门是动作预算与本趟预算；
 #: 这一条只挡住同一批里失控地翻页。
 WIKI_MAX_REQUESTS = 2000
-SOURCE_LABELS = {'r18dev': 'r18.dev', 'dmm': 'DMM / FANZA', 'avbase': 'AVBase', 'javbus': 'JavBus', 'javdb': 'javdb',
+SOURCE_LABELS = {'av01': 'AV01', 'r18dev': 'r18.dev', 'dmm': 'DMM / FANZA', 'avbase': 'AVBase', 'javbus': 'JavBus', 'javdb': 'javdb',
                  'fc2': 'FC2', 'fc2cmadb': 'FC2CMADB', 'fc2ppvdb': 'FC2PPV-DB', 'javten': 'JAVten',
                  'javarchive': 'JavArchive',
                  '1pondo': '一本道', 'local_nfo': '本地 NFO',
@@ -148,7 +154,7 @@ SOURCE_LABELS = {'r18dev': 'r18.dev', 'dmm': 'DMM / FANZA', 'avbase': 'AVBase', 
 SOURCE_NAME_CODES = {'1pondo': 'labels.libraryProcessing.source.onePondo',
                      'local_nfo': 'labels.libraryProcessing.source.localNfo',
                      'makers': 'labels.libraryProcessing.source.makers'}
-PROVIDER_NAMES = {'local_nfo': 'local-nfo', 'r18dev': 'r18-json', 'dmm': 'dmm-graphql', 'avbase': 'avbase-search',
+PROVIDER_NAMES = {'local_nfo': 'local-nfo', 'av01': 'av01-search', 'r18dev': 'r18-json', 'dmm': 'dmm-graphql', 'avbase': 'avbase-search',
                   'javbus': 'javbus-page', 'javdb': 'javdb-api', 'fc2': 'fc2-article',
                   'fc2cmadb': 'fc2cmadb-article', 'fc2ppvdb': 'fc2ppvdb-page', 'javten': 'javten-page',
                   'javarchive': 'javarchive-page',
@@ -276,7 +282,7 @@ def _official_evidence(snapshots, absent=()):
             evidence = r18_payload_evidence(payload['raw'])
             found += evidence.candidates
             makers |= evidence.makers
-        elif name in ('r18dev', 'dmm'):
+        elif name in ('r18dev', 'dmm', 'av01'):
             # 没有作品 JSON 的快照只在确实给出图址时才算证据，否则照旧去问。
             images = [image for url in payload.get('cover_urls') or ()
                       if isinstance(url, str) and IMAGE_URL.fullmatch(url) for image in dmm_cdn_images(url)]
@@ -566,8 +572,9 @@ class LibraryMetadataProvider:
         self.wiki_root = (Path(wiki_root) if wiki_root is not None
                           else self.secrets_root.parent / 'sources' / 'library-metadata' / 'seesaa-pages')
         #: 本趟采集预算（`SourceBudget`）；不给按默认档。
-        self.transport = HostLimitedTransport((budget or SourceBudget()).transport(secrets_root, javdb_account_fallback=True),
-                                              2.0, limiter=SOURCE_LIMITER)
+        raw_transport = (budget or SourceBudget()).transport(secrets_root, javdb_account_fallback=True)
+        self.transport = HostLimitedTransport(raw_transport, 2.0, limiter=SOURCE_LIMITER)
+        self.cover_transport = HostLimitedTransport(raw_transport, 2.0, limiter=COVER_CDN_LIMITER)
 
     #: 匿名 JavDB 资料的快照目录；没有时只在进程内存里复用。
     public_cache = None
@@ -960,9 +967,10 @@ class LibraryMetadataProvider:
         official, verified_by, problems, siblings = None, (), [], ()
         #: 取到封面时没答上的那几处（`(phrase, 是否冷却)`），调用方据此留一条诊断。
         self.cover_problems = problems
+        cover_transport = getattr(self, 'cover_transport', self.transport)
         try:
             siblings = self._official_candidates(code, evidence, deadline=deadline, known=snapshots, absent=absent)
-            official = best_cover(self.transport, code, 0, deadline=_extended(deadline, self.excused - mark),
+            official = best_cover(cover_transport, code, 0, deadline=_extended(deadline, self.excused - mark),
                                   prior_candidates=siblings, minimum_width=SMALL_MIN_WIDTH,
                                   known=_official_evidence(snapshots, absent))
         except NotFound:
@@ -1905,6 +1913,58 @@ class _MetadataResults:
                                               {'error': str(error)}) from error
 
 
+class _Av01Prefetcher:
+    """全速档下的只读 AV01 滑动窗口预取器：重叠网络往返，写库与状态仍在主线程串行执行。"""
+
+    def __init__(self, remote, *, workers: int = 3, window: int = 6):
+        self._remote = remote
+        self._window = max(1, int(window))
+        self._executor = ThreadPoolExecutor(max_workers=max(1, int(workers)), thread_name_prefix='PeachAv01Prefetch')
+        self._futures: dict[str, object] = {}
+        self._closed = False
+
+    def prime(self, items) -> None:
+        if self._closed:
+            return
+        from .scraping_access import paused_until
+        if paused_until(self._remote._config.directory('secrets'), 'av01'):
+            return
+        in_flight = sum(1 for future in self._futures.values() if not future.done())
+        if in_flight >= self._window:
+            return
+        provider = self._remote.provider()
+        for row, code in items:
+            if in_flight >= self._window:
+                break
+            if not code or code in self._futures:
+                continue
+            if not _scrapes_as_jav(row, code):
+                continue
+            chain = self._remote._chain(code, *_studio_evidence(row))
+            if not chain or chain[0] != 'av01':
+                continue
+            if self._remote._fresh_miss('av01', code) or self._remote._cached_evidence(('av01',), code):
+                continue
+            context = copy_context()
+            deadline = deadline_after(ACTION_BUDGETS['querying_metadata'])
+            self._futures[code] = self._executor.submit(
+                context.run, provider.query, code, 'av01', deadline=deadline)
+            in_flight += 1
+
+    def take(self, code: str):
+        future = self._futures.pop(code, None)
+        if future is None:
+            return None
+        return future.result()
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._futures.clear()
+        self._executor.shutdown(wait=False, cancel_futures=True)
+
+
 class _RemoteSession:
     """一个任务共用的外部来源连接，加上来源说过「没有」的记忆。"""
 
@@ -1915,6 +1975,7 @@ class _RemoteSession:
         self.budget = budget or SourceBudget()
         self._factory = provider_factory
         self._provider = None
+        self._prefetcher = None
         self.misses = misses
         #: 用户对每种内容类型的来源链覆盖，形状见 `metadata_routes.parse_route_overrides`。
         self._routes = routes or None
@@ -1956,8 +2017,19 @@ class _RemoteSession:
         return reason if isinstance(reason, str) else ''
 
     def close(self):
+        if self._prefetcher is not None:
+            self._prefetcher.close()
+            self._prefetcher = None
         if self._provider is not None and hasattr(self._provider, 'close'):
             self._provider.close()
+
+    def enable_av01_prefetch(self, *, workers: int = 3, window: int = 6) -> None:
+        if self._prefetcher is None and self._factory is None:
+            self._prefetcher = _Av01Prefetcher(self, workers=workers, window=window)
+
+    def prime_av01(self, items) -> None:
+        if self._prefetcher is not None:
+            self._prefetcher.prime(items)
 
     def prepare(self, prepared, stages_of, update, *, cover_root=None, groups=None, offline=lambda: False):
         """只为本趟实际需要的来源准备工具，不消费单片查询预算。断网时不准备：装 amane 本身要联网。"""
@@ -2277,7 +2349,11 @@ class _RemoteSession:
             return [(source, query(config, code, deadline=deadline,
                                    secrets_root=self._config.directory('secrets')).payload())] if config else []
         provider = self.provider()
-        if source in ('r18dev', 'dmm'):
+        if source in ('av01', 'r18dev', 'dmm'):
+            if source == 'av01' and self._prefetcher is not None:
+                prefetched = self._prefetcher.take(code)
+                if prefetched is not None:
+                    return [('av01', prefetched)]
             return [(source, provider.query(code, source, deadline=deadline))]
         if source == 'fc2':
             answered = {name for name, _, _ in cached}
@@ -2342,6 +2418,17 @@ class _RemoteSession:
         # 没答上的来源逐家留原因（`failures`），说过「没有」的另记一份（`absent`）：两样是两回事。
         failures, absent = [], []
         attempted = set(answered)
+        # 本机磁盘里已有链上新鲜的官方快照且字段已经齐备时，直接复用缓存，不因新增优先源重发请求。
+        cached_official = self._cached_evidence(
+            [name for name in chain if name in metadata_routes.OFFICIAL_STAGE], code, studio=studio)
+        if cached_official:
+            results.cached(cached_official)
+            if metadata_routes.settles(required, self._provided(code, entries),
+                                       wants_tags=False, wants_cast=wants_cast, then=''):
+                tag_entries = self._preferred_tags(row, code, missing, chain, entries, attempted,
+                    update=update, issue=issue, deadline=_extended(deadline, _excused(self._provider) - mark))
+                results.cached(tag_entries)
+                return entries
         stages = metadata_routes.stages_for_chain(chain)
         for source, then in zip(stages, (*stages[1:], '')):
             members = self._askable(metadata_routes.stage_members(source, chain), code, answered)
@@ -2433,8 +2520,10 @@ class _RemoteSession:
         return given - {'performers'}
 
     def _preferred_tags(self, row, code, missing, chain, entries, answered, *, update, issue, deadline):
-        """缺标签的有码作品补取 JavDB；已取证、路由排除或缺失记忆命中时直接返回。"""
+        """缺标签的有码作品补取 JavDB；已取证、路由排除、AV01 已带标签或缺失记忆命中时直接返回。"""
         source = preferred_tag_source(code)
+        if ('av01' in {entry[0] for entry in entries} and 'tags' in _given_fields(entries)):
+            return []
         if ('tags' not in missing or source not in chain
                 or source in {entry[0] for entry in entries}
                 or not self._askable((source,), code, answered)):
@@ -4167,9 +4256,13 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
                 prepared = [entry for entry in prepared if entry[0]['id'] not in blocked]
                 update(current_action='', current_started_at=None, current_deadline_at=None)
             budget = _SourceBudget(remote, state)
+            if state.get('speed_mode') == 'high' and not gate.offline() and len(prepared) > 1:
+                remote.enable_av01_prefetch(workers=3, window=6)
             for position, (row, code, verify_existing, local_fields, local_entries, local_ok) in enumerate(prepared):
                 local_ok = local_ok and row['id'] not in poster_failed
                 guard.check()
+                if state.get('speed_mode') == 'high' and not gate.offline():
+                    remote.prime_av01((entry[0], entry[1]) for entry in prepared[position:position + 8])
                 issues_before = state['issue_count']
                 update(**stage_fields('library.fetchMetadata'), checked=completed_count + position,
                        total=completed_count + len(prepared), current_asset_id=row['id'],

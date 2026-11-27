@@ -44,6 +44,8 @@ SOURCES = {
     SCENE_SOURCE: {"label": "Vixen Media Group",
                    "domains": tuple(site + ".com" for site in sorted(WESTERN_SCENE_SITES)),
                    "login": "https://www.vixen.com/"},
+    "av01": {"label": "AV01", "domains": ("av01.media", "av01.tv"), "login": "https://www.av01.media/",
+             "blocked_pause": 6 * 3600},
     "r18dev": {"label": "R18.dev", "domains": ("r18.dev",), "login": "https://r18.dev/"},
     "dmm": {"label": "DMM / FANZA", "domains": ("dmm.co.jp", "dmm.com"), "login": "https://www.dmm.co.jp/"},
     "prestige": {"label": "Prestige", "domains": ("prestige-av.com",), "login": "https://www.prestige-av.com/"},

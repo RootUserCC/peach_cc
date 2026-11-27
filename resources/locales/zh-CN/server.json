@@ -2777,6 +2777,10 @@
       "javdbUnavailable": "JavDB 视频预览未取得，请稍后重试",
       "officialUnavailable": "官方视频预览未取得，请稍后重试"
     },
+    "av01": {
+      "notWorkJson": "AV01 返回的不是作品 JSON",
+      "notFound": "AV01 没有这个番号"
+    },
     "avbase": {
       "unrecognized": "AVBase 页面结构未识别，可能在验证访问",
       "notFound": "AVBase 没有这个番号"

@@ -2777,6 +2777,10 @@
       "javdbUnavailable": "JavDB preview not found. Try again later",
       "officialUnavailable": "Official preview not found. Try again later"
     },
+    "av01": {
+      "notWorkJson": "AV01 didn't return video JSON",
+      "notFound": "AV01 doesn't have this code"
+    },
     "avbase": {
       "unrecognized": "The AVBase page structure wasn't recognized; it may be showing a verification check",
       "notFound": "AVBase doesn't have this code"
