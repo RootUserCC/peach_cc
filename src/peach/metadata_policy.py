@@ -42,6 +42,8 @@ SOURCE_SPECS = {
     name: SourceSpec(name, kind) for name, kind in {
         # 维护者逐项复核的公共包；保留社区来源级别，不冒充发行方。
         "public-seed": "community",
+        # AV01 公开 JSON 目录（`peach.sources.av01`），有码链高速首选来源并透传 dmm_id。
+        "av01": "official_mirror",
         # r18.dev 是 DMM 数字版目录的镜像，采集链有码与素人排在片商站之后的那一档
         # （`library_processing.LibraryMetadataProvider.query`）。
         "r18dev": "official_mirror",
@@ -199,27 +201,27 @@ MAKER_SOURCES = ("makers", "prestige", "faleno", "dahlia")
 
 FIELD_SOURCE_ORDER = {
     "title": (
-        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "mgstage", "aventertainment",
+        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "av01", "mgstage", "aventertainment",
         "caribbeancom", "1pondo", "tokyohot", "fc2", "javdb", "javlibrary",
         "javbus", "javstash", "jav321", "dlgetchu",
     ),
     "original_title": (
-        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "mgstage", "aventertainment",
+        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "av01", "mgstage", "aventertainment",
         "caribbeancom", "1pondo", "tokyohot", "fc2", "javdb", "javlibrary",
         "javbus", "javstash", "jav321", "dlgetchu",
     ),
     "performers": (
-        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "mgstage", "aventertainment",
+        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "av01", "mgstage", "aventertainment",
         "caribbeancom", "1pondo", "tokyohot", "fc2", "javdb", "javbus",
         "javlibrary", "javstash", "jav321", "dlgetchu",
     ),
     "studio": (
-        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "mgstage", "aventertainment",
+        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "av01", "mgstage", "aventertainment",
         "caribbeancom", "1pondo", "tokyohot", "fc2", "javdb", "javbus",
         "javlibrary", "javstash", "jav321", "dlgetchu",
     ),
     "series": (
-        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "mgstage", "aventertainment",
+        *MAKER_SOURCES, "dmm", "libredmm", "r18dev", "av01", "mgstage", "aventertainment",
         "caribbeancom", "1pondo", "tokyohot", "fc2", "javdb", "javlibrary",
         "javbus", "javstash", "jav321", "dlgetchu",
     ),
@@ -231,7 +233,7 @@ FIELD_SOURCE_ORDER = {
     # 不当发行日候选（`metadata_amane.DELIVERY_DATE_SITES`）。
     "release_date": (
         "makers", "faleno", "dahlia", "dmm", "libredmm", "mgstage", "tokyohot", "caribbeancom", "1pondo",
-        "aventertainment", "dlgetchu", "fc2", "r18dev", "javdb",
+        "aventertainment", "dlgetchu", "fc2", "r18dev", "av01", "javdb",
         "javlibrary", "javbus", "jav321", "javstash",
     ),
     # tag 单独把 mgstage 提到 dmm 之前。ABW-220 实测：mgstage 商品页给
@@ -241,7 +243,7 @@ FIELD_SOURCE_ORDER = {
     # 片商站里只有 makers 与 prestige 给标签，FALENO、DAHLIA 的作品页没有。
     "tags": (
         "mgstage", "makers", "prestige", "dmm", "libredmm", "tokyohot", "caribbeancom", "1pondo",
-        "aventertainment", "dlgetchu", "fc2", "r18dev", "javstash",
+        "aventertainment", "dlgetchu", "fc2", "r18dev", "av01", "javstash",
         "javdb", "javlibrary", "javbus", "jav321",
     ),
 }

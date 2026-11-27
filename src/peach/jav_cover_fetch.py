@@ -919,7 +919,7 @@ def _site_candidates(transport: HttpTransport, code: str, evidence: MetadataEvid
     # 专属目录有候选就不再问综合目录：综合目录与这部无关，它的故障会耗掉整项的预算。
     if candidates or ((prestige or amateur) and evidence.candidates):
         return candidates
-    if ('dmm' not in evidence.sources
+    if ('dmm' not in evidence.sources and not ('av01' in evidence.sources and evidence.candidates)
             and not prestige and not amateur and not is_uncensored_code(code)):
         try:
             live_evidence = _source_query(lambda: dmm_evidence(transport, code, deadline=deadline),
@@ -929,7 +929,8 @@ def _site_candidates(transport: HttpTransport, code: str, evidence: MetadataEvid
             record('source_unanswered')
     # 有成功快照时不重复打 r18；失败快照不算证据，仍允许联网刷新。
     if ('r18dev' not in evidence.sources and not live_evidence.candidates
-            and not ('dmm' in evidence.sources and evidence.candidates)):
+            and not ('dmm' in evidence.sources and evidence.candidates)
+            and not ('av01' in evidence.sources and evidence.candidates)):
         live_evidence = _source_query(
             lambda: r18_evidence(transport, code, deadline=deadline, record=record),
             empty=MetadataEvidence, record=record)
