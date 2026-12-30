@@ -63,7 +63,7 @@ export function BulkToolbar(props: BulkToolbarProps) {
   const everything = allKeys.length > pageKeys.length && allKeys.every((key) => selected.has(key));
   const sources = commonReviewSources(selectedRows);
   const needsSource = metadata && selectedRows.some((row) => (row.candidates?.length || 0) > 1);
-  const sourceLabel = sources.length ? t('manage:reviewToolbar.sourceForAll') : t('manage:reviewToolbar.noCommonSource');
+  const sourceLabel = t('manage:reviewToolbar.sourceForAll');
   const statePane = useRef<HTMLSpanElement>(null);
   const stateRow = useRef<HTMLDivElement>(null);
   const controlRow = useRef<HTMLDivElement>(null);
@@ -150,9 +150,9 @@ export function BulkToolbar(props: BulkToolbarProps) {
 
         <SelectionDock label={t('manage:reviewToolbar.selectedDock')} visible={!locked && selected.size > 0} count={t('manage:reviewToolbar.selectedCount', { count: selected.size })}
           actions={actions}
-          leading={needsSource && queueView !== 'ignored' ? (
+          leading={needsSource && sources.length > 0 && queueView !== 'ignored' ? (
             <Select aria-label={t('manage:reviewToolbar.sourceForAll')} size="sm" selectedKey=""
-              isDisabled={busy || !sources.length}
+              isDisabled={busy}
               onSelectionChange={(key) => { if (key !== null && key !== '') onUnifySource(String(key)) }}>
               <SelectItem id="">{sourceLabel}</SelectItem>
               {sources.map((source) => <SelectItem key={source} id={source}>{source}</SelectItem>)}

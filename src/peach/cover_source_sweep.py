@@ -359,7 +359,7 @@ def _source_failure(exc):
 def collect_sources(provider, code, *, snapshots=(), previous=None, checkpoint=None, deadline=None,
                     route=None, hints=()) -> SweepResult:
     """尚未作答的图源先查。阶段预算耗尽时返回已取得的候选，未完成站下次续查。"""
-    lineup = _cover_sites(code, route, hints)
+    lineup = [site for site in _cover_sites(code, route, hints) if site!='javdb']
     prior = previous if isinstance(previous, dict) else {}
     sources = {name: prior[name] for name in lineup if isinstance(prior.get(name), dict)}
     cached = {}

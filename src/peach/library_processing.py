@@ -110,11 +110,11 @@ MISS_TTL_SECONDS = 7 * 24 * 3600
 #: 每分钟 20 页）。参照面：每分钟 40～50 页实测会招来 3～7 天的封 IP，`harvest_directory_links`
 #: 那条批量线仍按 5 秒跑。撞上 403 不再是盲等 24 小时——`scraping_access.FIRST_BLOCKED_PAUSE`
 #: 先停 15 分钟，连着再撞才翻倍，所以这一档收紧的代价是有限且可观测的（docs/zh-CN/dev/SCRAPING_INTERNALS.md「撞上 403 或验证页之后」）。
-SOURCE_INTERVALS = {'javdb.com': 3.0, 'jdbstatic.com': 3.0}
+SOURCE_INTERVALS = {'www.av01.media': 0.5, 'av01.media': 0.5, 'av01.tv': 0.5, 'javdb.com': 3.0, 'jdbstatic.com': 3.0}
 #: 按 `SOURCE_INTERVALS` 等的那一份间隔，整个进程共用。想要作品资料采集、新作资料采集、资料处理
 #: 各起各的 provider，间隔若各算各的，几条同时跑时问同一主机的请求就叠在一起，配额照样按
 #: 出口 IP 一份算。补女优资料的 javdb 女优页、详情页视频预告与订阅源取页也等这一份。
-SOURCE_LIMITER = HostLimiter(SOURCE_INTERVALS, default_interval=2.0)
+SOURCE_LIMITER = HostLimiter({**SOURCE_INTERVALS, 'pics.dmm.co.jp': 0.2, 'awsimgsrc.dmm.com': 0.2}, default_interval=2.0)
 #: 跨进程共用节拍的主机：独立采集脚本（`scripts/harvest_directory_links.py`）也取 javdb，
 #: 服务启动时让 `SOURCE_LIMITER` 和它共用数据根里的同一个节拍文件（`scripting.SharedSlot`）。
 SHARED_SOURCE_HOSTS = ('javdb.com',)
@@ -131,7 +131,7 @@ _NO_WAIT = HostLimiter({}, default_interval=0.0)
 #: 一个 provider 里每个认人 Wiki 的请求上限。一部片至多十几页，真正的闸门是动作预算与本趟预算；
 #: 这一条只挡住同一批里失控地翻页。
 WIKI_MAX_REQUESTS = 2000
-SOURCE_LABELS = {'r18dev': 'r18.dev', 'dmm': 'DMM / FANZA', 'avbase': 'AVBase', 'javbus': 'JavBus', 'javdb': 'javdb',
+SOURCE_LABELS = {'av01': 'AV01', 'r18dev': 'r18.dev', 'dmm': 'DMM / FANZA', 'avbase': 'AVBase', 'javbus': 'JavBus', 'javdb': 'javdb',
                  'fc2': 'FC2', 'fc2cmadb': 'FC2CMADB', 'fc2ppvdb': 'FC2PPV-DB', 'javten': 'JAVten',
                  'javarchive': 'JavArchive',
                  '1pondo': '一本道', 'local_nfo': '本地 NFO',
@@ -148,7 +148,7 @@ SOURCE_LABELS = {'r18dev': 'r18.dev', 'dmm': 'DMM / FANZA', 'avbase': 'AVBase', 
 SOURCE_NAME_CODES = {'1pondo': 'labels.libraryProcessing.source.onePondo',
                      'local_nfo': 'labels.libraryProcessing.source.localNfo',
                      'makers': 'labels.libraryProcessing.source.makers'}
-PROVIDER_NAMES = {'local_nfo': 'local-nfo', 'r18dev': 'r18-json', 'dmm': 'dmm-graphql', 'avbase': 'avbase-search',
+PROVIDER_NAMES = {'av01': 'av01-search', 'local_nfo': 'local-nfo', 'r18dev': 'r18-json', 'dmm': 'dmm-graphql', 'avbase': 'avbase-search',
                   'javbus': 'javbus-page', 'javdb': 'javdb-api', 'fc2': 'fc2-article',
                   'fc2cmadb': 'fc2cmadb-article', 'fc2ppvdb': 'fc2ppvdb-page', 'javten': 'javten-page',
                   'javarchive': 'javarchive-page',
@@ -276,7 +276,7 @@ def _official_evidence(snapshots, absent=()):
             evidence = r18_payload_evidence(payload['raw'])
             found += evidence.candidates
             makers |= evidence.makers
-        elif name in ('r18dev', 'dmm'):
+        elif name in ('r18dev', 'dmm', 'av01'):
             # 没有作品 JSON 的快照只在确实给出图址时才算证据，否则照旧去问。
             images = [image for url in payload.get('cover_urls') or ()
                       if isinstance(url, str) and IMAGE_URL.fullmatch(url) for image in dmm_cdn_images(url)]
@@ -621,13 +621,19 @@ class LibraryMetadataProvider:
         key = (code, tuple(route), studio)
         if key not in cache:
             sites = [site for site in route if site in metadata_amane.SITES]
-            open_sites = [site for site in sites if not paused_until(self.secrets_root, site)]
-            if not sites:
-                cache[key] = NotFound('errors.libraryProcessing.noAmaneSites')
-            elif not open_sites:
-                cache[key] = SourcePaused('errors.scrapingAccess.coolingDown')
-            else:
-                cache[key] = self._amane_query(code, open_sites, deadline, studio=studio)
+            from contextlib import nullcontext
+            admission = getattr(self, 'admission', None)
+            with admission.sites(sites, gap=2) if admission else nullcontext():
+                if admission and (spent := admission.exhausted()):
+                    from .scraping_access import SourceBudgetExhausted
+                    raise SourceBudgetExhausted(spent)
+                open_sites = [site for site in sites if not paused_until(self.secrets_root, site)]
+                if not sites:
+                    cache[key] = NotFound('errors.libraryProcessing.noAmaneSites')
+                elif not open_sites:
+                    cache[key] = SourcePaused('errors.scrapingAccess.coolingDown')
+                else:
+                    cache[key] = self._amane_query(code, open_sites, deadline, studio=studio)
         if isinstance(cache[key], Exception):
             raise _again(cache[key])
         return cache[key]
@@ -999,6 +1005,13 @@ class LibraryMetadataProvider:
         self.cover_problems = []
         if cover_settled(target):
             return False
+        if getattr(self,'_priority_code',None)!=code:
+            from .priority_sources import first
+            if first(self,code,target,deadline or deadline_after(240),cached=dict(snapshots).get,
+                     allow_db=route is None or 'javdb' in route):
+                return True
+            self._priority_code=code
+            absent=set(absent)|{'javdb'}
         kept = measure_image_file(target)
         reviewed = self._review_cover(code, cover_root, deadline, evidence, snapshots, route)
         if reviewed is not None:
@@ -1357,26 +1370,28 @@ def _read_local_posters(jobs, state, *, update, issue, generated_root=None):
     from .local_poster import read_jpeg, TIMEOUT_SECONDS
     def read(source, derived):
         stamp = artifact_rules.fingerprint(source) if derived else None
-        return (*read_jpeg(source, isolated=True), stamp)
+        from .scan_parallel import slot
+        with slot(source):
+            return (*read_jpeg(source, isolated=True), stamp)
     failed = set()
     done = submitted = 0
     futures = {}
-    with ThreadPoolExecutor(max_workers=4, thread_name_prefix='PeachLocalPoster') as executor:
+    with ThreadPoolExecutor(max_workers=8, thread_name_prefix='PeachLocalPoster') as executor:
         while submitted < len(jobs) or futures:
             row, started = (jobs[submitted][0], time.time()) if not futures else (
                 next(iter(futures.values()))[0], next(iter(futures.values()))[4])
             update(**stage_fields('library.readImages'), checked=done, total=len(jobs), current_action='reading_local_cover',
                    current_asset_id=row['id'], current_asset_name=row['name'],
                    current_started_at=started, current_deadline_at=started + TIMEOUT_SECONDS)
-            workers = {'low': 1, 'standard': 2, 'high': 4}[state['speed_mode']]
-            while submitted < len(jobs) and len(futures) < workers:
+            import os
+            workers = 1 if os.getenv('PEACH_PREFETCH')=='1' else {'low':1,'standard':2,'high':8}[state['speed_mode']]
+            while submitted < len(jobs) and len(futures) < (2*workers if workers>1 else 1):
                 row, source, code, target = jobs[submitted]
                 derived = generated_root is not None and target.parent == generated_root
                 futures[executor.submit(copy_context().run, read, source, derived)] = (
                     row, code, target, source, time.time())
                 submitted += 1
-            completed, _ = wait(futures, return_when=FIRST_COMPLETED)
-            for future in completed:
+            for future in (next(iter(futures)),):
                 row, code, target, source, _ = futures.pop(future)
                 try:
                     data, size, stamp = future.result()
@@ -1549,6 +1564,8 @@ def _merge_candidates(groups, row, code, source, document, evidence_path, genre_
     date_checked = needs_date_identity(source, code) and date_identity_confirmed(
         source, code, document, _dated_studio(_studio_evidence(row)))
     for field, value in _fields(document, genre_decisions, source_tags=source_tags and not local).items():
+        if field in document.get('_priority_filled', ()):
+            continue
         key = f"asset:{row['id']}:{field}"
         if field == 'performers':
             value = _previous_order(groups.get(key), source, value)
@@ -1755,6 +1772,16 @@ class _DirectoryIndex:
         #: 预读过的目录的指纹：每个文件的名字、大小与修改时间，见 `fingerprint`。
         self._stamps: dict[str, str] = {}
 
+    def remember_scan(self,directory,files):
+        key=str(Path(directory))
+        if any(getattr(item,'error',True) or item.is_symlink() or
+               'st_mtime_ns' not in item.attributes for item in files):
+            return
+        if key in self._cache or len(self._cache)>=4096:return
+        stamps=[(item.name,item.attributes['st_size'],item.attributes['st_mtime_ns']) for item in files]
+        self._cache[key]={item.name.casefold():Path(item.path) for item in files}
+        self._stamps[key]=hashlib.sha256(json.dumps(sorted(stamps),ensure_ascii=False).encode('utf8')).hexdigest()
+
     def prefetch(self, directories, progress=lambda: None):
         """用一个子进程连着列出这些目录，顺带记下每个文件的大小与修改时间。
 
@@ -1767,7 +1794,8 @@ class _DirectoryIndex:
         pending = [directory for key, directory in pending.items() if key not in self._cache]
         if not pending:
             return
-        with closing(read_directories(pending)) as listings:
+        from .scan_parallel import listings as batches
+        with closing(batches(pending)) as listings:
             for directory, entries in listings:
                 progress()
                 if isinstance(entries, OSError):
@@ -2075,16 +2103,47 @@ class _RemoteSession:
         western = self._western_plan(row, missing, cover_root, answered, fetch_cover)
         if western is not None:
             return self._western_collect(row, western, update=update, issue=issue, received=received)
-        if not _scrapes_as_jav(row, code):
+        if not code or not _scrapes_as_jav(row, code):
             return entries, covers
         chain = self._chain(code, *_studio_evidence(row))
+        from . import priority_sources as priority
+        target = cover_root / (code + '.jpg') if fetch_cover else None
+        need_cover = bool(fetch_cover and _asks_cover(code, *_studio_evidence(row)) and not cover_settled(target))
+        action = 'querying_metadata' if missing else 'fetching_cover'
+        deadline = deadline_after(ACTION_BUDGETS[action])
+        filled = set()
+        provider = self.provider() if chain and (missing or need_cover) else None
+        if isinstance(provider, LibraryMetadataProvider):
+            update(current_action=action, current_started_at=time.time(),
+                   current_deadline_at=time.time()+ACTION_BUDGETS[action])
+            def cached(site):
+                hits = self._cached_evidence([site],code)
+                return hits[0][1] if hits else None
+            def accept(site,payload):
+                entry = self._evidence(site,code,payload)
+                entries.append(entry)
+                if site not in answered:
+                    received([(site,dict(payload,_priority_filled=tuple(filled)),entry[2])])
+                filled.update(self._provided(code,[entry]))
+            covers = int(priority.first(provider,code,target if need_cover else None,deadline,
+                needed=lambda:bool(set(missing)-filled),accept=accept,cached=cached,update=update,
+                allow_db='javdb' in chain))
+            answered = set(answered) | set(priority.ORDER)
+            missing = [k for k in missing if k not in filled]
+            provider._priority_code = code
         if self._asks_metadata(chain, code, missing, answered):
-            entries = self._metadata(row, code, missing, update=update, issue=issue, answered=answered,
-                                     received=received)
-        if fetch_cover and _asks_cover(code, *_studio_evidence(row)) and not cover_settled(cover_root / (code + '.jpg')):
+            def rest(batch):
+                received([(n,dict(v,_priority_filled=tuple(filled)),p) for n,v,p in batch])
+            priority.note('other_metadata')
+            entries.extend(self._metadata(row, code, missing, update=update, issue=issue, answered=answered,
+                                          received=rest, deadline=deadline))
+        if need_cover and not covers:
             snapshots, absent = self._cover_inputs(code, chain, entries, studio=_dated_studio(_studio_evidence(row)))
+            if getattr(provider,'_priority_code',None)==code:
+                absent.add('javdb')
+            priority.note('other_cover')
             covers = self._cover(row, code, cover_root, update=update, issue=issue,
-                                 snapshots=snapshots, absent=absent)
+                                 snapshots=snapshots, absent=absent, deadline=deadline if action=='fetching_cover' else None)
         return entries, covers
 
     def asks(self, row, code, missing, cover_root, *, answered=(), fetch_cover=True):
@@ -2342,7 +2401,7 @@ class _RemoteSession:
             return [(source, query(config, code, deadline=deadline,
                                    secrets_root=self._config.directory('secrets')).payload())] if config else []
         provider = self.provider()
-        if source in ('r18dev', 'dmm'):
+        if source in ('r18dev', 'dmm', 'av01'):
             return [(source, provider.query(code, source, deadline=deadline))]
         if source == 'fc2':
             answered = {name for name, _, _ in cached}
@@ -2360,7 +2419,7 @@ class _RemoteSession:
         return provider.community(code, deadline=deadline,
                                   route=tuple(name for name in route if name in members), received=received)
 
-    def _metadata(self, row, code, missing, *, update, issue, answered=(), received=lambda entries: None):
+    def _metadata(self, row, code, missing, *, update, issue, answered=(), received=lambda entries: None, deadline=None):
         """按内容类型的来源链逐档问，必填标量字段够了就不问下一档。
 
         链在 `metadata_routes`：有码先问片商官网、素人先问 MGStage（经 amane 桥，ADR-0048），
@@ -2385,7 +2444,7 @@ class _RemoteSession:
         budget = ACTION_BUDGETS[action]
         update(**stage_fields('library.fetchMetadata'), current_action=action,
                current_started_at=time.time(), current_deadline_at=time.time() + budget)
-        deadline = deadline_after(budget)
+        deadline = deadline or deadline_after(budget)
         mark = _excused(self._provider)
         evidence = _studio_evidence(row)
         studio = _dated_studio(evidence)
@@ -2406,6 +2465,11 @@ class _RemoteSession:
         # 没答上的来源逐家留原因（`failures`），说过「没有」的另记一份（`absent`）：两样是两回事。
         failures, absent = [], []
         attempted = set(answered)
+        # A new provider must not invalidate recent evidence for the same scalars.
+        if 'av01' in chain and 'av01' not in answered and 'r18dev' in chain and required:
+            previous = self._cached_evidence(('r18dev',), code, studio=studio)
+            if previous and set(required).issubset(self._provided(code, previous)):
+                answered = set(answered) | {'av01'}
         stages = metadata_routes.stages_for_chain(chain)
         for source, then in zip(stages, (*stages[1:], '')):
             members = self._askable(metadata_routes.stage_members(source, chain), code, answered)
@@ -2529,7 +2593,7 @@ class _RemoteSession:
         update(**stage_fields('library.saveCandidates'))
         return [self._evidence(source, code, payload)]
 
-    def _cover(self, row, code, cover_root, *, update, issue, snapshots=(), absent=()):
+    def _cover(self, row, code, cover_root, *, update, issue, snapshots=(), absent=(), deadline=None):
         action = 'fetching_cover'
         # 「封面没有」是这条链上各站合起来的答复：链上有一站是记下之后才接入的，就再问一遍。
         lineup = metadata_routes.route_for_code(code, *_studio_evidence(row), overrides=self._routes)
@@ -2545,7 +2609,7 @@ class _RemoteSession:
             provider = self.provider()
             route_options = ({'route': lineup} if metadata_routes.classify(code, *_studio_evidence(row))
                              in (self._routes or {}) else {})
-            covers = int(provider.cover(code, cover_root, deadline=deadline_after(budget),
+            covers = int(provider.cover(code, cover_root, deadline=deadline or deadline_after(budget),
                                         evidence=_studio_evidence(row), snapshots=snapshots, absent=absent, **route_options))
             raw = getattr(provider, 'cover_problems', None)
             problems = [said for said, _paused in raw] if isinstance(raw, list) else []
@@ -3244,9 +3308,9 @@ def _capture_preview_cell(capture, timestamp, duration, *, deadline, progress):
     return False, diagnostic
 
 
-def _generate_preview(config, row, database, resolver, *, progress):
+def _generate_preview(config, row, database, resolver, *, progress, deferred=None):
     """复用九宫格抽帧原语，产物可用后在共享写锁内登记。"""
-    from . import frame_capture, media_probe
+    from . import frame_capture, media_probe, scan_parallel
     from .fsutil import atomic_path
     from .previews import PreviewUnavailable
 
@@ -3285,8 +3349,13 @@ def _generate_preview(config, row, database, resolver, *, progress):
         if duration <= 0:
             raise PreviewUnavailable('errors.libraryProcessing.durationUnavailable')
         progress()
-        with database.write_transaction() as connection:
-            connection.execute(media_probe.UPDATE, measured)
+        def save_measurement():
+            with database.write_transaction() as connection:
+                connection.execute(media_probe.UPDATE, measured)
+        if deferred is None:
+            save_measurement()
+        else:
+            deferred.append(save_measurement)
     digest = hashlib.sha1(str(row['path']).encode('utf-8')).hexdigest()[:16]
     destination = root / row['location'] / digest[:2] / (digest + '.jpg')
     if not artifact_rules.current(destination) or not measure_image_file(destination):
@@ -3300,9 +3369,9 @@ def _generate_preview(config, row, database, resolver, *, progress):
                 progress()
                 timestamp = duration * (0.03 + 0.94 * (index + 0.5) / 9)
                 captured, diagnostic = _capture_preview_cell(
-                    lambda at, detail, destination=frames / f's{index:02d}.jpg': frame_capture.capture_with_retry(
-                        str(choice.path), str(video), at, destination,
-                        diagnostics=detail, timeout=remaining(45), decode_options=decode_options),
+                    lambda at, detail, destination=frames / f's{index:02d}.jpg': scan_parallel.capture(
+                        frame_capture.capture_with_retry, decode_options, str(choice.path), str(video), at,
+                        destination, diagnostics=detail, timeout=remaining(45)),
                     timestamp, duration, deadline=deadline, progress=progress)
                 if not captured:
                     for attempt in diagnostic.get('attempts', []):
@@ -3325,13 +3394,18 @@ def _generate_preview(config, row, database, resolver, *, progress):
                                                   {'error': str(error)}) from error
     artifact_rules.remember(destination)
     progress()
-    with database.write_transaction() as connection:
-        result = connection.execute(
-            "UPDATE asset SET snapshot_path=? WHERE id=? AND path=? AND location=? "
-            "AND medium='video' AND disposal IS NULL", (str(destination), row['id'], row['path'], row['location']))
-    if result.rowcount:
-        row.update(snapshot_path=str(destination), duration=duration)
-    return bool(result.rowcount)
+    def save_preview():
+        with database.write_transaction() as connection:
+            result = connection.execute(
+                "UPDATE asset SET snapshot_path=? WHERE id=? AND path=? AND location=? "
+                "AND medium='video' AND disposal IS NULL", (str(destination), row['id'], row['path'], row['location']))
+        if result.rowcount:
+            row.update(snapshot_path=str(destination), duration=duration)
+        return bool(result.rowcount)
+    if deferred is None:
+        return save_preview()
+    deferred.append(save_preview)
+    return True
 
 
 def preview_readable(row, config, *, allow_metered=False):
@@ -3345,7 +3419,7 @@ def preview_readable(row, config, *, allow_metered=False):
 
 
 def _generate_previews(config, rows, database, *, update, issue, guard,
-                       completed=(), checkpoint=lambda row: None, initial_made=0, allow_metered=False):
+                       completed=(), checkpoint=lambda row: None, initial_made=0, allow_metered=False, offset=0, global_total=None):
     """来源失败与抽帧失败各自保留可重试项目。媒体库处理方式不生成九宫格的作品跳过。"""
     from .previews import PreviewUnavailable
     from . import junk_visual
@@ -3356,11 +3430,52 @@ def _generate_previews(config, rows, database, *, update, issue, guard,
     rows = [row for row in rows if preview_readable(row, config, allow_metered=allow_metered)
             and 'preview' in stages_of(row['path'])]
     base_done = sum(_checkpoint_key(row) in completed for row in rows)
+    overall=global_total if global_total is not None else len(rows)
+    base_done+=offset
     rows = [row for row in rows if _checkpoint_key(row) not in completed]
     resolver = FFmpegResolver(config.directory('tools') / 'ffmpeg')
     image_reader = ImageReader(config.directory('tools'))
     made = initial_made
-    for index, row in enumerate(rows):
+    from .scan_parallel import high, ordered
+    from .processing_control import checkpoint as safe
+    parallel = high()
+    def prepare(row):
+        deferred = []
+        try:
+            if not metadata_only(config.directory('state')):
+                _generate_preview(config,row,database,resolver,progress=safe,deferred=deferred)
+            return row,deferred,None
+        except (OSError,ValueError,subprocess.SubprocessError,PreviewUnavailable) as exc:
+            return row,deferred,exc
+    pending = (ordered(rows,prepare,6,lambda r:r['path']) if parallel else
+               ((row,[],None) for row in rows))
+    def ready():
+        for seq,(row,deferred,failure) in enumerate(pending):
+            nonlocal made
+            guard.check()
+            if parallel:
+                for commit in deferred:
+                    made+=int(bool(commit()))
+            if parallel and row.get('snapshot_path'):
+                update(**stage_fields('library.checkJunk'),current_action='checking_junk',current_asset_id=row['id'],
+                    current_asset_name=Path(str(row['name'] or '')).name,previews=made,total=overall,
+                    current_started_at=time.time(),current_deadline_at=None)
+            yield row,failure
+
+    def visual(pair):
+        row,failure=pair
+        writes=[]
+        if parallel and not failure and row.get('snapshot_path'):
+            try:
+                junk_visual.analyse(database,row,ImageReader(config.directory('tools')),checkpoint=safe,deferred=writes)
+            except InterruptedError:raise
+            except (OSError,ValueError,subprocess.SubprocessError,OcrUnavailable) as exc:
+                failure=exc
+        return row,writes,failure
+
+    update(**stage_fields('library.makePreviews'),checked=base_done,total=overall,
+           current_action='generating_preview' if rows else '',current_asset_id=None,current_asset_name='')
+    for index, (row,deferred,failure) in enumerate(ordered(ready(),visual,8)):
         if metadata_only(config.directory('state')):
             break
         started = time.time()
@@ -3369,19 +3484,25 @@ def _generate_previews(config, rows, database, *, update, issue, guard,
                      phase='library.makePreviews'):
             guard.check()
             try:
-                update(**stage_fields(phase), checked=base_done + index, total=base_done + len(rows), previews=made,
+                update(**stage_fields(phase), checked=base_done + index, total=overall, previews=made,
                        current_asset_id=row['id'], current_asset_name=Path(str(row['name'] or '')).name,
-                       current_action='generating_preview', current_started_at=started,
+                       current_action='checking_junk' if phase=='library.checkJunk' else 'generating_preview', current_started_at=started,
                        current_deadline_at=time.time() + max(0, deadline - time.monotonic()))
             except InterruptedError:
                 raise
             except OSError as error:
                 raise _ProcessingPersistenceError('errors.libraryProcessing.progressNotSaved',
                                                   {'error': str(error)}) from error
-        progress()
+        progress(phase='library.checkJunk' if parallel and row.get('snapshot_path') else 'library.makePreviews')
         try:
-            made += int(_generate_preview(config, row, database, resolver, progress=progress))
-            if row.get('snapshot_path'):
+            if parallel:
+                for commit in deferred:
+                    commit()
+                if failure:
+                    raise failure
+            else:
+                made += int(_generate_preview(config, row, database, resolver, progress=progress))
+            if not parallel and row.get('snapshot_path'):
                 junk_visual.analyse(database, row, image_reader,
                                     checkpoint=lambda: progress(phase='library.checkJunk'))
         except InterruptedError:
@@ -3395,7 +3516,7 @@ def _generate_previews(config, rows, database, *, update, issue, guard,
                        phrase('errors.libraryProcessing.previewTimeout') if isinstance(error, subprocess.SubprocessError)
                        else phrase('errors.libraryProcessing.previewFailed'))
             details = {'diagnostics': error.diagnostics} if isinstance(error, _PreviewCaptureError) else {}
-            issue(row, message, action='generating_preview', retryable=True, **details)
+            issue(row, message, action='checking_junk' if isinstance(error,OcrUnavailable) else 'generating_preview', retryable=True, **details)
         else:
             update(previews=made)
             checkpoint(row)
@@ -3561,7 +3682,11 @@ def _read_local_metadata(config, db_path, row, cover_root, listing, state, updat
     nfo, posters = listing.sidecars(video)
     if nfo:
         try:
-            payload, raw = read_nfo(nfo)
+            cached = getattr(listing,'ahead',None)
+            if cached and cached[0]==nfo:
+                payload,raw=cached[1]
+            else:
+                payload, raw = read_nfo(nfo)
             if payload['id'] and code and not same_release_code(code, payload['id']):
                 raise UserValueError('errors.libraryProcessing.nfoCodeConflict')
             code = code or _provider_code(payload['id'])
@@ -4045,6 +4170,21 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
         flush_state = _ProcessingStateFile(path, state)
 
         def update(**values):
+            label=values.get('stage_code','')
+            if label:
+                step={'library.scanFiles':'sources','library.checkCompanions':'local',
+                      'library.prepareImages':'local','library.readImages':'local',
+                      'library.makePreviews':'media','library.preparePreviews':'media',
+                      'library.probeMedia':'inspect','library.recheckJunk':'inspect',
+                      'library.checkJunk':'inspect','library.fetchMetadata':'collect',
+                      'library.fetchCovers':'collect','library.saveCandidates':'collect',
+                      'library.collectResults':'collect'}.get(label)
+                if values.get('current_action')=='checking_junk' and label=='library.checkJunk' and values.get('total'):
+                    step='media'
+                steps=values.get('steps',state.get('steps',[]))
+                if step and any(x['id']==step and x['status']!='complete' for x in steps):
+                    values['steps']=[dict(x,status='current' if x['id']==step else
+                        'pending' if x['status']=='current' else x['status']) for x in steps]
             _require_writer(config, db_path)
             if not active():
                 raise UserInterruptedError('errors.libraryProcessing.stopped')
@@ -4069,7 +4209,8 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
         def finish_step(key):
             """阶段成功返回后发布完成状态；异常退出的阶段保留当前状态。"""
             traffic.finish_work(key)
-            update(steps=_complete_processing_step(state['steps'], key))
+            update(steps=_complete_processing_step(state['steps'],key),current_action='',
+                   current_asset_id=None,current_asset_name='',current_started_at=None,current_deadline_at=None)
 
         update()
         remote = _RemoteSession(config, provider_factory, _MissCache(misses_path(config)),
@@ -4077,11 +4218,16 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
                                 database=judgement_database, budget=source_budget(judgement_database))
         flush_candidates = lambda force=False: None
         local_evidence = None
-
+        ahead=None
+        listing=_DirectoryIndex()
         try:
             guard = CapacityGuard(config)
             guard.check(force=True)
             locations = config.locations if location == 'configured' else {location: config.locations[location]}
+            from .scan_parallel import high
+            if high() and stage in (ALL_STAGES,COLLECT_STAGE,SCAN_STAGE) and (ff:=_ffprobe_path(config)):
+                from .media_probe import ProbeAhead
+                ahead=ProbeAhead(ff,config,_library_stages(config),listing)
             sources = _scan_sources(config, db_path, locations=locations, asset_ids=scope_ids,
                                     stage=stage, guard=guard, update=update, issue=issue,
                                     scan_checkpoints=state['scan_checkpoints'],
@@ -4103,9 +4249,18 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
             if incremental and not scope_ids:
                 _settle_collection_state(state, {}, [], update)
                 return state
-            _prepare_processing_media(config, db_path, judgement_database, locations, sources,
-                                      scope_ids, protected_ids, stage, state, update)
-            finish_step('inspect')
+            streaming=high() and stage in (ALL_STAGES,COLLECT_STAGE)
+            if streaming:
+                update(**stage_fields('library.checkJunk'),checked=0,total=0,current_action='checking_junk')
+                _check_processing_junk(judgement_database,locations,sources.online_roots,scope_ids,protected_ids,state,update)
+                if ahead:ahead.directories_ready()
+            else:
+                _prepare_processing_media(config,db_path,judgement_database,locations,sources,
+                                          scope_ids,protected_ids,stage,state,update)
+                if ahead:
+                    warm,ahead=ahead,None
+                    warm.finish()
+                finish_step('inspect')
             if stage == SCAN_STAGE:
                 # `checked`／`total` 在探时长时借给进度条用过；只扫描这一段没有采集，读数归零。
                 update(status='failed' if state['issue_count'] else 'complete',
@@ -4136,7 +4291,6 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
             output = candidate_root / 'library-metadata-field-candidates.csv'
             groups = {row['item_key']: row for row in read_rows_shared(output, missing_ok=True)}
             scoped_groups = lambda: _candidate_scope(groups, scope_ids)
-            listing = _DirectoryIndex()
             local_evidence = _LocalEvidenceCache(config, db_path, cover_root, listing, state, path)
             csv_dirty = False
             csv_written_at = time.monotonic()
@@ -4172,101 +4326,178 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
                 flush_candidates()
                 update(candidates=len(scoped_groups()), auto_applied=state['auto_applied'])
 
-            prepared = []
-            poster_jobs = []
+            from itertools import islice
             local_rows = list(checkpoints.remaining_metadata(rows))
             completed_count = len(rows) - len(local_rows)
-            local_evidence.prefetch([row for _, row in local_rows],
-                                    _listing_progress(guard, update, completed_count, len(rows)))
-            for index, (_, row) in enumerate(local_rows):
-                guard.check()
-                issues_before = state['issue_count']
-                update(**stage_fields('library.checkCompanions'), checked=completed_count + index, total=len(rows),
-                       current_asset_id=row['id'], current_asset_name=Path(str(row['name'] or '')).name,
-                       current_action='reading_local', current_started_at=time.time(),
-                       current_deadline_at=None)
-                local = local_evidence.read(row, update, issue, poster_jobs)
-                if local is None:
-                    continue
-                code, verify_existing, payload, entries = local
-                verify_existing = bool(verify_existing or recheck_existing)
-                local_fields = _fields(payload, genre_decisions) if payload else {}
-                publish(row, code, local_fields, verify_existing, entries)
-                _queue_metadata(prepared, row, code, verify_existing, local_fields, entries, bool(payload),
-                                state['issue_count'] == issues_before)
-                update(checked=completed_count + index + 1)
-            local_evidence.save(force=True)
-            flush_candidates(force=True)
-            pending.pop('local')
-            pending['metadata'] = len(prepared)
-            pending['images'] = len(poster_jobs)
-            update(estimate_pending=dict(pending), **stage_fields('library.prepareImages'), checked=0, total=0,
-                   current_asset_id=None, current_asset_name='', current_action='',
-                   current_started_at=None, current_deadline_at=None)
-            poster_failed = _read_local_posters(poster_jobs, state, update=update, issue=issue,
-                                                generated_root=config.directory('generated') / 'posters')
-            pending.pop('images')
-            update(estimate_pending=dict(pending), **stage_fields('library.checkCompanions'), checked=0, total=0,
-                   current_asset_id=None, current_asset_name='', current_action='',
-                   current_started_at=None, current_deadline_at=None)
-            finish_step('local')
-            traffic.prepare_metadata(prepared)
-            if stage in (ALL_STAGES, COLLECT_STAGE):
-                pending.pop('probe', None)
-                update(estimate_pending=dict(pending), **stage_fields('library.preparePreviews'), checked=0, total=0)
-                if not metadata_only(config.directory('state')):
-                    _generate_previews(config, rows, database, update=update, issue=issue, guard=guard,
-                        completed=checkpoints.completed['completed_previews'],
-                        initial_made=state['previews'],
-                        checkpoint=lambda row: checkpoints.mark('completed_previews', row, flush_state))
-                pending.pop('previews', None)
-                update(estimate_pending=dict(pending), **stage_fields('library.prepareMetadata'), checked=0, total=0)
-                finish_step('media')
-            _check_processing_junk(judgement_database, locations, sources.online_roots,
-                                   scope_ids, protected_ids, state, update)
-            prepared = _active_prepared(judgement_database, prepared)
             gate = _NetworkGate(network, state['offline_skipped'])
-            gate.probe(update)
-            from .metadata_amane import PreparationError
-            try:
-                remote.prepare(prepared, stages_of, update, cover_root=cover_root, groups=groups,
-                               offline=gate.offline)
-            except PreparationError as error:
-                issue(None, phrase('errors.libraryProcessing.toolsNotPrepared', {'error': phrase(error.code, error.params)}),
-                      action='preparing_sources')
-                blocked = set(error.asset_ids)
-                state['retryable_asset_ids'] = sorted(set(state['retryable_asset_ids'])
-                                                     | blocked)
-                prepared = [entry for entry in prepared if entry[0]['id'] not in blocked]
-                update(current_action='', current_started_at=None, current_deadline_at=None)
+            poster_failed=set()
+            queue=[]
+            position=0
+            from .scan_parallel import high, ordered
+            def plans():
+                for start in range(0,len(local_rows),32):
+                    chunk=local_rows[start:start+32]
+                    if streaming and any(r.get('duration') is None for _,r in chunk):
+                        selected=[r['id'] for _,r in chunk]
+                        update(current_action='',current_asset_id=None,current_asset_name='')
+                        _probe_sources(config,db_path,locations,sources.online_roots,selected,update,
+                            initial_probed=state['probed'],protected_ids=protected_ids,
+                            on_junk=lambda result:update(junk_isolated=state['junk_isolated']+result['isolated']))
+                        refreshed={r['id']:r for r, in _active_prepared(judgement_database,[(r,) for _,r in chunk])}
+                        for _,r in chunk:
+                            if r['id'] in refreshed:r.update(refreshed[r['id']])
+                            else:r['_excluded']=True
+                    local_evidence.prefetch([r for _,r in chunk if not r.get('_excluded')],lambda:guard.check())
+                    yield from pairs(chunk)
+            def pairs(chunk):
+                for _, item in chunk:
+                    if item.get('_excluded'):
+                        yield item,None
+                        continue
+                    video = translate_ledger_path(item['path'])
+                    nfo = None
+                    if high() and str(video.parent) in listing._cache and _checkpoint_key(item) not in state['local_metadata']:
+                        nfo,_ = listing.sidecars(video)
+                    yield item,nfo
+            def load_nfo(pair):
+                item,nfo = pair
+                if nfo:
+                    try:
+                        return item,(nfo,read_nfo(nfo))
+                    except InterruptedError:
+                        raise
+                    except (OSError,ValueError,ET.ParseError):
+                        pass
+                return item,None
             budget = _SourceBudget(remote, state)
-            for position, (row, code, verify_existing, local_fields, local_entries, local_ok) in enumerate(prepared):
-                local_ok = local_ok and row['id'] not in poster_failed
-                guard.check()
-                issues_before = state['issue_count']
-                update(**stage_fields('library.fetchMetadata'), checked=completed_count + position,
-                       total=completed_count + len(prepared), current_asset_id=row['id'],
-                       current_asset_name=Path(str(row['name'] or '')).name)
-                target_key = f"asset:{row['id']}"
-                missing = list(COLLECTED_FIELDS) if verify_existing else _missing_fields(row, local_fields)
-                found, covers = _collect_allowed(
-                    remote, traffic, row, code, missing, stages_of(row['path']), cover_root, covered,
-                    update=update, issue=issue,
-                    answered=() if verify_existing else _answered_sources(groups, target_key, missing),
-                    received=lambda entries, row=row, code=code, fields=local_fields, verify=verify_existing:
-                        publish(row, code, fields, verify, entries),
-                    succeeded=lambda before=issues_before: state['issue_count'] == before, gate=gate,
-                    budget=budget)
-                state['offline_skipped'] = gate.skipped
-                state['covers'] += covers
-                update(**stage_fields('library.saveCandidates'), current_action='writing_candidates',
-                       current_started_at=time.time(), current_deadline_at=None)
-                checkpoints.queue_metadata(row, budget.checkpointed(row, local_entries + found if local_ok else []),
-                                           issues_before)
-                flush_candidates()
-                update(checked=completed_count + position + 1, candidates=len(scoped_groups()),
-                       current_asset_id=None, current_asset_name='', current_action='',
-                       current_started_at=None, current_deadline_at=None)
+            from .parallel8 import Window
+            from contextlib import closing
+
+            def plan(entry):
+                item, number, verify, fields, *_ = entry
+                missing = list(COLLECTED_FIELDS) if verify else _missing_fields(item, fields)
+                answered = () if verify else _answered_sources(groups, f"asset:{item['id']}", missing)
+                return item, number, missing, stages_of(item['path']), answered
+
+            with closing(Window(remote, control, cover_root, traffic, gate, budget, issue, update)) as window:
+                width=16 if high() else max(1,len(local_rows))
+                stream=ordered(plans(),load_nfo,8,lambda pair:pair[1])
+                with closing(stream):
+                    for offset in range(0,max(len(local_rows),1),width):
+                        batch=list(islice(stream,width))
+                        batch_rows=[item for item,_ in batch if not item.get('_excluded')]
+                        prepared=[]
+                        poster_jobs=[]
+                        for index,(row,listing.ahead) in enumerate(batch):
+                            if row.get('_excluded'):continue
+                            guard.check()
+                            issues_before = state['issue_count']
+                            update(**stage_fields('library.checkCompanions'), checked=completed_count + offset + index, total=len(rows),
+                                   current_asset_id=row['id'], current_asset_name=Path(str(row['name'] or '')).name,
+                                   current_action='reading_local', current_started_at=time.time(),
+                                   current_deadline_at=None)
+                            local = local_evidence.read(row, update, issue, poster_jobs)
+                            if local is None:
+                                continue
+                            code, verify_existing, payload, entries = local
+                            verify_existing = bool(verify_existing or recheck_existing)
+                            local_fields = _fields(payload, genre_decisions) if payload else {}
+                            publish(row, code, local_fields, verify_existing, entries)
+                            _queue_metadata(prepared, row, code, verify_existing, local_fields, entries, bool(payload),
+                                            state['issue_count'] == issues_before)
+                            update(checked=completed_count + offset + index + 1)
+                        local_evidence.save(force=True)
+                        flush_candidates(force=True)
+                        remaining_local = len(local_rows) - offset - len(batch)
+                        if remaining_local > 0:
+                            pending['local'] = remaining_local
+                        else:
+                            pending.pop('local', None)
+                        pending['metadata'] = len(prepared)
+                        pending['images'] = len(poster_jobs)
+                        update(estimate_pending=dict(pending), **stage_fields('library.prepareImages'), checked=0, total=0,
+                               current_asset_id=None, current_asset_name='', current_action='',
+                               current_started_at=None, current_deadline_at=None)
+                        failed = _read_local_posters(poster_jobs, state, update=update, issue=issue,
+                                                            generated_root=config.directory('generated') / 'posters')
+                        poster_failed.update(failed)
+                        traffic.prepare_metadata(prepared)
+                        if stage in (ALL_STAGES, COLLECT_STAGE):
+                            pending.pop("probe",None)
+                            update(estimate_pending=dict(pending), **stage_fields('library.preparePreviews'), checked=0, total=0)
+                            if not metadata_only(config.directory('state')):
+                                _generate_previews(config, batch_rows, database, update=update, issue=issue, guard=guard,offset=completed_count+offset,global_total=len(rows),
+                                    completed=checkpoints.completed['completed_previews'],
+                                    initial_made=state['previews'],
+                                    checkpoint=lambda row: checkpoints.mark('completed_previews', row, flush_state))
+                            pending["previews"]=max(0,len(rows)-len(checkpoints.completed["completed_previews"]))
+                            update(estimate_pending=dict(pending), **stage_fields('library.prepareMetadata'), checked=0, total=0)
+
+                        _check_processing_junk(judgement_database, locations, sources.online_roots,
+                                               [item["id"] for item in batch_rows], protected_ids, state, update)
+                        prepared = _active_prepared(judgement_database, prepared)
+                        if offset==0:gate.probe(update)
+                        from .metadata_amane import PreparationError
+                        try:
+                            remote.prepare(prepared, stages_of, update, cover_root=cover_root, groups=groups,
+                                           offline=gate.offline)
+                        except PreparationError as error:
+                            issue(None, phrase('errors.libraryProcessing.toolsNotPrepared', {'error': phrase(error.code, error.params)}),
+                                  action='preparing_sources')
+                            blocked = set(error.asset_ids)
+                            state['retryable_asset_ids'] = sorted(set(state['retryable_asset_ids'])
+                                                                 | blocked)
+                            prepared = [entry for entry in prepared if entry[0]['id'] not in blocked]
+                            update(current_action='', current_started_at=None, current_deadline_at=None)
+                        queue.extend(prepared)
+                        prepared=queue
+                        last=offset+width>=len(local_rows)
+                        if last:
+                            if streaming:finish_step('inspect')
+                            finish_step('local')
+                            if stage in (ALL_STAGES,COLLECT_STAGE):
+                                finish_step('media')
+                        if position<len(queue):
+                            window.fill(position,queue,plan)
+                        stop=len(queue) if last else max(position,len(queue)-16)
+                        while position<stop:
+                            row,code,verify_existing,local_fields,local_entries,local_ok=queue[position]
+                            local_ok = local_ok and row['id'] not in poster_failed
+                            guard.check()
+                            issues_before = state['issue_count']
+                            update(**stage_fields('library.fetchMetadata'), checked=completed_count + position,
+                                   total=len(rows), current_asset_id=row['id'],
+                                   current_asset_name=Path(str(row['name'] or '')).name)
+                            target_key = f"asset:{row['id']}"
+                            missing = list(COLLECTED_FIELDS) if verify_existing else _missing_fields(row, local_fields)
+                            window.fill(position, prepared, plan)
+                            if position in window.pending:
+                                found, covers = window.take(position, row,
+                                    lambda entries: publish(row, code, local_fields, verify_existing, entries),
+                                    lambda: state['issue_count'] == issues_before)
+                                if 'people' in stages_of(row['path']):
+                                    covered.append((row['id'], covers))
+                            else:
+                                found, covers = _collect_allowed(
+                                    remote, traffic, row, code, missing, stages_of(row['path']), cover_root, covered,
+                                    update=update, issue=issue,
+                                    answered=() if verify_existing else _answered_sources(groups, target_key, missing),
+                                    received=lambda entries, row=row, code=code, fields=local_fields, verify=verify_existing:
+                                        publish(row, code, fields, verify, entries),
+                                    succeeded=lambda before=issues_before: state['issue_count'] == before, gate=gate,
+                                    budget=budget)
+                            state['offline_skipped'] = gate.skipped
+                            state['covers'] += covers
+                            update(**stage_fields('library.saveCandidates'), current_action='writing_candidates',
+                                   current_started_at=time.time(), current_deadline_at=None)
+                            checkpoints.queue_metadata(row, budget.checkpointed(row, local_entries + found if local_ok else []),
+                                                       issues_before)
+                            flush_candidates()
+                            update(checked=completed_count + position + 1, candidates=len(scoped_groups()),
+                                   current_asset_id=None, current_asset_name='', current_action='',
+                                   current_started_at=None, current_deadline_at=None)
+                            position+=1
+                        flush_candidates(force=True)
             flush_candidates(force=True)
             budget.summarize(issue)
             update(estimate_pending={}, **stage_fields('library.collectResults'), checked=0, total=0)
@@ -4289,6 +4520,7 @@ def process_library(config, db_path, candidate_root, cover_root, *, location='co
         finally:
             # 被打断也把已经攒下的候选写全：文件里要么是上一份完整的，要么是这一份完整的。
             flush_candidates(force=True)
+            if ahead:ahead.finish()
             _keep_local_evidence(local_evidence)
             remote.close()
         if checkpoints.settles_new:

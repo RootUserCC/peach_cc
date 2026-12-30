@@ -129,6 +129,9 @@ def measure(ffprobe: str, asset_id: int, path: str, timeout: float = TIMEOUT_SEC
         from .error_reporting import subprocess_failure
         subprocess_failure('media-probe', tool=ffprobe, error=error, asset_id=asset_id,
                            returncode=getattr(error, 'returncode', None), timeout_seconds=timeout)
+        if isinstance(error,(TimeoutError,subprocess.TimeoutExpired,OSError)):
+            from .scan_parallel import throttle
+            throttle(path)
         return (-1, 0, 0, None, 0, 0, None, None, None, asset_id)
     if duration <= 0:
         from .error_reporting import event
@@ -201,6 +204,28 @@ def _record(db_path, ffprobe: str, rows: Sequence, report: Callable[[int, int], 
 
 def _measure_batches(ffprobe, rows):
     """安全停点按档位领取探测，空闲后补位；退出时等待在途进程返回。"""
+    from .scan_parallel import high, ordered
+    import os
+    if high():
+        ahead=warming.get()
+        if ahead:
+            from collections import deque
+            q=deque()
+            for key,path in rows:
+                prior=ahead.jobs.pop(key,None)
+                job=prior[1] if prior and path==prior[0] else ahead.pool.submit(
+                    lambda pair:measure(ffprobe,*pair),(key,path),path)
+                q.append(job)
+                if len(q)>=16:yield ahead.pool.result(q.popleft())
+            while q:yield ahead.pool.result(q.popleft())
+            return
+        yield from ordered(rows, lambda row: measure(ffprobe, row[0], row[1]), 8, lambda row:row[1])
+        return
+    if os.getenv('PEACH_PREFETCH') == '1':
+        for row in rows:
+            checkpoint('probe')
+            yield measure(ffprobe,row[0],row[1])
+        return
     start = 0
     futures = set()
     with ThreadPoolExecutor(max_workers=WORKERS, thread_name_prefix='PeachProbe') as executor:
@@ -215,3 +240,62 @@ def _measure_batches(ffprobe, rows):
             completed, futures = wait(futures, return_when=FIRST_COMPLETED)
             for future in completed:
                 yield future.result()
+
+from contextvars import ContextVar
+warming=ContextVar('probe_ahead',default=None)
+
+class ProbeAhead:
+    """Only newly committed, eligible rows. No writes from scan workers."""
+    def __init__(self,ffprobe,config,stages,listing):
+        from .scan_parallel import Reads
+        self.ffprobe,self.config,self.stages=ffprobe,config,stages
+        self.jobs={}
+        self.pool=Reads(8)
+        self.token=warming.set(self)
+        self.listing=listing
+        self.directories=set()
+        self.listjobs=[]
+        self.side=Reads(4)
+
+    def offer(self,con,ids):
+        if not ids:return
+        for key,path,loc in con.execute("SELECT id,path,location FROM asset WHERE medium='video' AND duration IS NULL AND disposal IS NULL AND id IN (SELECT value FROM json_each(?))",(json.dumps(list(ids)),)):
+            self.submit(key,path,loc)
+
+    def submit(self,key,path,loc):
+        from .platform import translate_ledger_path
+        if key in self.jobs or len(self.jobs)>=64 or skip_background_read(path):return
+        if 'probe' not in self.stages(path) or cost_for(loc,path,self.config)!='free':return
+        roots=tuple(v for vs in self.config.locations.values() for v in vs)
+        if is_local_extra(PureWindowsPath(path).name,path,library_roots=roots):return
+        self.jobs[key]=(path,self.pool.submit(lambda item:measure(self.ffprobe,*item),(key,path),path))
+        parent=translate_ledger_path(path).parent
+        if str(parent) not in self.listing._cache and parent not in self.directories and len(self.directories)<32:
+            self.directories.add(parent)
+            self.listjobs.append(self.side.submit(self.read,parent,parent))
+
+    def read(self,parent):
+        from .library_processing import _DirectoryIndex
+        index=_DirectoryIndex()
+        index.prefetch([parent])
+        return index
+
+    def directories_ready(self):
+        try:
+            for job in self.listjobs:
+                try:
+                    index=self.side.result(job)
+                    self.listing._cache.update(index._cache)
+                    self.listing._stamps.update(index._stamps)
+                except InterruptedError:raise
+                except (OSError,ValueError):pass
+        finally:
+            self.side.__exit__(None,None,None)
+            self.listjobs.clear()
+
+    def finish(self):
+        warming.reset(self.token)
+        try:
+            if self.listjobs:self.directories_ready()
+        finally:
+            self.pool.__exit__(None,None,None)

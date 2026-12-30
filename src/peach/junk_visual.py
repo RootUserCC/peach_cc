@@ -6,6 +6,7 @@ from __future__ import annotations
 
 from contextlib import closing
 import json
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -46,17 +47,44 @@ def _asset_identity(row) -> list:
             row['duration'], row['snapshot_path']]
 
 
-def _source(row) -> dict:
-    return {'asset': _asset_identity(row),
-            'snapshot': artifact_rules.fingerprint(translate_ledger_path(row['snapshot_path']))}
+def _hash(path):
+    import hashlib
+    with path.open('rb') as f:
+        return hashlib.file_digest(f,'sha256').hexdigest()
 
+def _source(row):
+    # Keep the asset identity (including the original media), not the installation root.
+    return {'asset':_asset_identity(row)[:-1],
+            'sha256':_hash(translate_ledger_path(row['snapshot_path']))}
 
-def current(row, entry) -> bool:
-    if not entry or entry.get('version') != VERSION or entry.get('source', {}).get('asset') != _asset_identity(row):
+def current(row, entry):
+    if not entry or entry.get('version') != VERSION or not row['snapshot_path']:
         return False
     try:
-        return entry['source'] == _source(row)
-    except OSError:
+        prior=entry['source']
+        if prior.get('sha256'):
+            return prior==_source(row)
+        asset=prior['asset']
+        if asset[:-1]!=_asset_identity(row)[:-1]:
+            return False
+        path=translate_ledger_path(row['snapshot_path'])
+        if asset[-1]==row['snapshot_path'] and prior['snapshot']==artifact_rules.fingerprint(path):
+            return True
+        # Only accept the verified migration snapshot, never follow an arbitrary legacy path.
+        roots = [os.getenv(k) for k in ('PEACH_LEGACY_SNAPSHOTS', 'PEACH_DATA_ROOT', 'PEACH_BACKUP_SNAPSHOTS')]
+        if not all(root and Path(root).is_absolute() for root in roots):
+            return False
+        legacy, data, backup = map(Path, roots)
+        rel = Path(asset[-1]).relative_to(legacy)
+        new = data / 'generated/snapshots'
+        old=backup/rel
+        if ('..' in rel.parts or path.resolve()!=new/rel or old.resolve()!=old
+                or Path(prior['snapshot']['path'])!=Path(asset[-1])):
+            return False
+        stat=old.stat()
+        return (stat.st_size==prior['snapshot']['st_size'] and stat.st_mtime_ns==prior['snapshot']['st_mtime_ns']
+                and _hash(old)==_hash(path))
+    except (OSError,KeyError,ValueError,TypeError,IndexError,AttributeError):
         return False
 
 
@@ -183,10 +211,13 @@ def _detect_qr(detector, tile, cv2, numpy):
     return int(points is not None), [value] if value else []
 
 
-def analyse(database, row, reader: ImageReader, *, checkpoint=lambda: None) -> dict:
+def analyse(database, row, reader: ImageReader, *, checkpoint=lambda: None, deferred=None) -> dict:
     """只读取已缓存的九宫格；完整结果绑定媒体与图像代际后保存。"""
     existing = read(database, row['id']).get(row['id'])
     if current(row, existing) and existing['verdict'] != 'incomplete':
+        if not existing['source'].get('sha256'):
+            existing=dict(existing,source=_source(row))
+            commit_visual(database,row,existing,deferred)
         return existing
     try:
         import cv2
@@ -229,5 +260,15 @@ def analyse(database, row, reader: ImageReader, *, checkpoint=lambda: None) -> d
         raise OcrUnavailable('Media or snapshot changed during visual analysis')
     summary = judge(frames, size=row['size'], duration=row['duration'])
     entry = {**summary, 'version': VERSION, 'source': source, 'frames': frames, 'analysed_at': time.time()}
-    _save(database, row['id'], entry)
+    commit_visual(database,row,entry,deferred)
     return entry
+
+def commit_visual(database,row,entry,deferred):
+    def write():
+        with database.read_connection() as con:
+            fresh=con.execute('SELECT * FROM asset WHERE id=? AND disposal IS NULL',(row['id'],)).fetchone()
+        if fresh is None or not current(fresh,entry):
+            raise OcrUnavailable('Snapshot changed before commit')
+        _save(database,row['id'],entry)
+    if deferred is None:write()
+    else:deferred.append(write)

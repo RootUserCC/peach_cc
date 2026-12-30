@@ -274,6 +274,15 @@ def collect(provider, code: str, *, cover_root=None) -> tuple[dict, str | None]:
             if all(name in fields for name in WANTED):
                 return
 
+    from .priority_sources import first
+    from .library_processing import LibraryMetadataProvider
+    if chain and isinstance(provider,LibraryMetadataProvider):
+        target=cover_root/(code+'.jpg') if cover_root is not None else None
+        installed=first(provider,code,target if target and not target.is_file() else None,deadline,
+            needed=lambda:not all(name in fields for name in WANTED),
+            accept=lambda site,row:take([(site,row)]),allow_db='javdb' in chain)
+        if all(name in fields for name in WANTED) and (installed or target is None or target.is_file()):
+            return fields,cover
     callbacks = {}
     if cover_root is not None:
         from .cover_review import publish_first
@@ -292,7 +301,7 @@ def collect(provider, code: str, *, cover_root=None) -> tuple[dict, str | None]:
                 pass
         if not (all(name in fields for name in WANTED) and cover):
             try:
-                take(provider.community(code, deadline=deadline, route=metadata_routes.community_route(code), **callbacks))
+                take(provider.community(code, deadline=deadline, route=metadata_routes.community_route(code), absent=("javdb",), **callbacks))
             except DeadlineExceeded:
                 raise
             except Exception:
@@ -326,7 +335,8 @@ def fetch_cover(contract, code: str,
 
     raw = SourceTransport(contract.follow_secrets_root, max_requests=40,
                           max_bytes=32 * 1024 * 1024, max_seconds=COVER_SECONDS)
-    transport = HostLimitedTransport(raw, 1.0)
+    from .library_processing import SOURCE_LIMITER
+    transport = HostLimitedTransport(raw, 1.0, limiter=SOURCE_LIMITER)
     from .cover_artwork import metadata_snapshots
     from .library_processing import LibraryMetadataProvider, _official_evidence, artwork_title
     snapshots = metadata_snapshots(contract.follow_sources_root / 'library-metadata', code)
@@ -337,6 +347,15 @@ def fetch_cover(contract, code: str,
                 if metadata_routes.classify(code) in COVER_FALLBACK_TYPES else None)
     siblings = ()
     try:
+        from .priority_sources import feed_picture
+        if not (contract.cover_root / (code + '.jpg')).is_file():
+            first=feed_picture(contract.follow_secrets_root,transport,code,deadline,snapshots)
+            if first:
+                candidate,size,data=first
+                digest=hashlib.sha256(data).hexdigest()
+                return data,size,{'code':code,'source':candidate.source,'source_url':candidate.url,
+                    'raw_sha256':digest,'installed_sha256':digest,'width':size[0],'height':size[1],
+                    'title':artwork_title(snapshots),'resolver':'first-picture','checked_at':time.time()}
         if cover_url and not (contract.cover_root / (code + '.jpg')).exists() and not _recorded_cover_url(contract.cover_root, code):
             from .cover_review import first_picture
             first = first_picture(transport, code, cover_url, deadline)
@@ -365,7 +384,7 @@ def fetch_cover(contract, code: str,
             from .community_catalog import verified_cover
             try:
                 candidate, size, data, _ = verified_cover(
-                    provider.transport, code, provider.community(code, deadline=deadline),
+                    provider.transport, code, provider.community(code, deadline=deadline, absent=("javdb",)),
                     siblings=siblings, deadline=deadline)
             except Exception:  # noqa: BLE001 - 社区那一档也没有时报官方那一档的原因
                 raise error from None

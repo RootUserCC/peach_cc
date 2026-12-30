@@ -15,7 +15,7 @@ import { CollapseChevron, CollapseRegion } from '../components/collapse-region';
 import { errorMessage } from '../../api';
 import { codedText, serverLabelList } from '../../core/server-text';
 import type { ReviewCandidate, ReviewRow } from './review';
-import { pendingGenres, recordGenre, reloadReview } from './review';
+import { pendingGenres, recordGenre, reloadReview, usableCandidates } from './review';
 import { ComparisonText } from './comparison-text';
 import { composingKey } from '../components/ime';
 import { t } from '../../i18n';
@@ -110,9 +110,9 @@ export function CandidateChoices(
     locked: boolean;
   },
 ) {
-  const candidates = row.candidates || [];
+  const candidates = usableCandidates(row);
   if (!candidates.length) return null;
-  if (candidates.length === 1) {
+  if (candidates.length === 1 && value) {
     return (
       <div className="flex min-w-0 flex-col gap-2">
         <div className="flex min-w-0 flex-col gap-2 rounded-2lg bg-background-primary-default px-4 py-3">

@@ -251,7 +251,7 @@ export function commonReviewSources(rows: ReviewRow[]): string[] {
   if (!rows.length) return [];
   return [...new Set(rows.flatMap((row) => row.candidates?.map((candidate) => candidate.source || '') || []))]
     .filter((source) => source && rows.every(
-      (row) => row.candidates?.filter((candidate) => candidate.source === source).length === 1));
+      (row) => usableCandidates(row).filter((candidate) => candidate.source === source).length === 1));
 }
 
 /** Shift 按当前显示顺序扩展选择，与馆藏页同一套语义。返回新的锚点。 */
@@ -266,7 +266,7 @@ export function selectReviewRange(
 
 /** 这一行能不能通过。元数据字段要有候选；创作者标签只判 `candidate` 状态的那些。 */
 export function canApprove(category: ReviewCategory, row: ReviewRow): boolean {
-  if (category === 'metadata_fields') return (row.candidates?.length || 0) > 0;
+  if (category === 'metadata_fields') return usableCandidates(row).length > 0;
   if (category === 'creator_tags') return String(row.status || '').trim() === 'candidate';
   return true;
 }
@@ -315,11 +315,20 @@ export const pendingGenres = (row: ReviewRow): string[] =>
 /** 一行此刻的选择：选了哪个来源值、勾了哪几条作品。 */
 export interface RowChoice { candidateKey: string; assets: number[] }
 
-/** 还没动过的行按默认值算：只有一个候选时它就是选中的那个，作品样本默认全勾。 */
-export function defaultChoice(row: ReviewRow): RowChoice {
+/** 排除空键、首尾空格和重复键，保证提交时能唯一指定一个值。 */
+export function usableCandidates(row: ReviewRow): ReviewCandidate[] {
   const candidates = row.candidates || [];
+  return candidates.filter(({ candidate_key: key }) => typeof key === 'string' && key && key.trim() === key
+    && candidates.filter(item => item.candidate_key === key).length === 1);
+}
+
+/** 未选过的行按卡片顺序预选。手选值失效时要求重新选择。 */
+export function defaultChoice(row: ReviewRow, saved?: RowChoice): RowChoice {
+  const candidates = usableCandidates(row);
+  if (saved) return candidates.some(item => item.candidate_key === saved.candidateKey)
+    ? saved : { ...saved, candidateKey: '' };
   return {
-    candidateKey: candidates.length === 1 ? candidates[0]!.candidate_key : '',
+    candidateKey: candidates[0]?.candidate_key ?? '',
     assets: (row.preview_assets || []).map((asset) => asset.id),
   };
 }
@@ -333,6 +342,9 @@ export type DecisionStatus = 'approved' | 'rejected' | 'skipped' | 'restore';
 export function decisionPayload(
   category: ReviewCategory, row: ReviewRow, status: DecisionStatus, choice: RowChoice,
 ): Record<string, unknown> {
+  if (status === 'approved' && category === 'metadata_fields' && !defaultChoice(row, choice).candidateKey) {
+    throw new Error(t('manage:reviewPage.chooseSourceFirst'));
+  }
   const pinned = !!row.asset_path && row.asset_mutation_revision != null;
   return {
     category,

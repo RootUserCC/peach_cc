@@ -752,10 +752,10 @@ def _scored_candidates(database, *, asset_ids, roots) -> tuple[list[dict], froze
     # 每个目录里挂着推广名的候选有多少个；插页判据要看它有没有同伙。
     promo_neighbours = _promo_neighbour_counts(rows)
     out = []
-    for r in rows:
+    def score(r):
         d = dict(r)
         if _software_file(d.get('path') or d.get('name') or ''):
-            continue
+            return None
         s, why = 0, []
         name = d.get("name") or _windows_path(d.get("path") or "").name
         name_path = _windows_path(name)
@@ -834,7 +834,13 @@ def _scored_candidates(database, *, asset_ids, roots) -> tuple[list[dict], froze
             if _repeated_copy_reason(d, copies):
                 d['copy_group'] = json.dumps([name.casefold(), int(d['size']), d['junk_kind']], ensure_ascii=False)
             d["score"] = s; d["why"] = " · ".join(why); d["why_parts"] = why_parts(why)
-            out.append(d)
+            return d
+    from .scan_parallel import ordered
+    def chunk(batch):
+        return [v for r in batch if (v := score(r)) is not None]
+    batches = (rows[i:i+16] for i in range(0,len(rows),16))
+    for values in ordered(batches,chunk,8):
+        out.extend(values)
     out.sort(key=lambda x: (-x["score"], -(x["size"] or 0)))
     return out, frozenset(dismissed_ids)
 

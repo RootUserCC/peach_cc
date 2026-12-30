@@ -553,42 +553,47 @@ def _walk(top: Path, pending: list[str] | None = None, *, onerror=lambda error: 
         yield from _walk_smb(top, pending, onerror, timings)
         return
     stack = pending if pending is not None else [os.fspath(top)]
-    while stack:
-        checkpoint('scan')
-        directory = stack.pop()
-        if system_path(directory):
-            continue
-        try:
-            with timings.measure('directory_read'):
-                if read_directory is not None:
-                    entries = read_directory(directory)
-                else:
-                    with os.scandir(directory) as scanner:
-                        entries = list(scanner)
-        except OSError as error:
-            if directory == os.fspath(top):
-                raise ScanRootUnreadable(directory, error) from error
-            onerror(error)
-            continue
-        files = []
-        subdirectories = []
-        for entry in entries:
+    from .scan_parallel import DirectoryReads
+    with DirectoryReads(read_directory) as readers:
+        while stack:
+            checkpoint('scan')
+            directory = stack.pop()
+            if system_path(directory):
+                continue
             try:
-                is_dir = entry.is_dir()
-            except OSError:
-                is_dir = False
-            if is_dir:
+                with timings.measure('directory_read'):
+                    if read_directory is not None:
+                        entries = readers.take(directory, stack, system_path)
+                    else:
+                        with os.scandir(directory) as scanner:
+                            entries = list(scanner)
+            except OSError as error:
+                if directory == os.fspath(top):
+                    raise ScanRootUnreadable(directory, error) from error
+                onerror(error)
+                continue
+            files = []
+            subdirectories = []
+            for entry in entries:
                 try:
-                    if not entry.is_symlink() and not system_directory(entry.name):
-                        subdirectories.append(entry.path)
+                    is_dir = entry.is_dir()
                 except OSError:
-                    pass
-            else:
-                files.append(entry)
-        # 倒着压栈，弹出来就是字典序，进度行读起来和目录里看到的一致。
-        queued = set(stack)
-        stack.extend(path for path in sorted(subdirectories, reverse=True) if path not in queued)
-        yield directory, sorted(files, key=lambda entry: entry.name)
+                    is_dir = False
+                if is_dir:
+                    try:
+                        if not entry.is_symlink() and not system_directory(entry.name):
+                            subdirectories.append(entry.path)
+                    except OSError:
+                        pass
+                else:
+                    files.append(entry)
+            from .media_probe import warming
+            if warming.get() is not None and files:
+                warming.get().listing.remember_scan(directory,files)
+            # 倒着压栈，弹出来就是字典序，进度行读起来和目录里看到的一致。
+            queued = set(stack)
+            stack.extend(path for path in sorted(subdirectories, reverse=True) if path not in queued)
+            yield directory, sorted(files, key=lambda entry: entry.name)
 
 
 def _relative_directory(directory, top):
@@ -780,6 +785,9 @@ def _commit_scan_records(connection, batch, registered, conflicts, identities, o
     connection.commit()
     if identities is not None:
         identities.save()
+    from .media_probe import warming
+    if warming.get() is not None:
+        warming.get().offer(connection,inserted)
     batch.clear()
     observations.clear()
     return inserted

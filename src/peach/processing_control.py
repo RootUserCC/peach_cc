@@ -158,6 +158,10 @@ def ffmpeg_options(*, filter_option=None):
     """当前任务的 FFmpeg 线程选项；高强度与独立调用使用工具默认值。"""
     control = current_control()
     threads = {'low': 1, 'standard': 2}.get(control.mode) if control is not None else None
+    if threads is None and control is not None:
+        from .parallel8 import Lane
+        if isinstance(control,Lane):
+            threads = 2
     if threads is None:
         return []
     value = str(threads)

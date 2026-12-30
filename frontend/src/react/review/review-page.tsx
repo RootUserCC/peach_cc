@@ -31,7 +31,7 @@ import { GenreTagList } from './candidate-form';
 import { ReviewCard } from './review-card';
 import type { DecisionStatus, ReviewCategory, ReviewData, ReviewGrouping, ReviewQueue, ReviewRow, RowChoice } from './review';
 import {
-  canApprove, currentReviewRow, DEFAULT_CATEGORY, decisionPayload, decisionReceipt, defaultChoice,
+  canApprove, usableCandidates, currentReviewRow, DEFAULT_CATEGORY, decisionPayload, decisionReceipt, defaultChoice,
   fetchReview, filterReviewRows, groupReviewRows, isReviewCategory, mirrorText,
   REVIEW_CATEGORIES, REVIEW_KEY, REVIEW_LABELS, reviewGroupingOptions,
   REVIEW_QUEUES, reviewQueueData, reviewQueueOf,
@@ -148,7 +148,7 @@ export function ReviewPage(props: ReviewProps) {
     (next ?? rows[0] ?? panel.current)?.focus();
   });
 
-  const choiceOf = (row: ReviewRow): RowChoice => choices.get(row.item_key) || defaultChoice(row);
+  const choiceOf = (row: ReviewRow): RowChoice => defaultChoice(row, choices.get(row.item_key));
   const selectedRows = useMemo(() => queue.filter((row) => selected.has(row.item_key)), [queue, selected]);
 
   const forget = (keys: string[]) => {
@@ -283,7 +283,7 @@ export function ReviewPage(props: ReviewProps) {
     setChoices((now) => {
       const next = new Map(now);
       for (const row of selectedRows) {
-        const candidate = row.candidates?.find((item) => item.source === source);
+        const candidate = usableCandidates(row).find((item) => item.source === source);
         if (candidate) next.set(row.item_key, { ...choiceOf(row), candidateKey: candidate.candidate_key });
       }
       return next;

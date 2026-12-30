@@ -68,7 +68,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
     # JavBus 各一次请求，javdb 两次且按出口 IP 计配额（`SOURCE_INTERVALS` 里 3 秒一页），所以 javdb 排最后。
     # 不进这条链：1pondo（无码片商，有码番号一律 404）、fc2（商品号体系不同）、mgstage
     # （它同时卖有码号，但对有码号它是转售店，标题缀着店铺特典，片商官网才是发行方）。
-    "censored": ("prestige", "faleno", "dahlia", "makers", "r18dev", "dmm", "avbase", "javbus", "javdb"),
+    "censored": ("av01", "prestige", "faleno", "dahlia", "makers", "r18dev", "dmm", "avbase", "javbus", "javdb"),
     # 素人：MGStage 先问。MGS 素人系（`259LUXU`、`300MIUM`、`SIRO`……）由 MGS 自己发行，
     # mgstage 那一页就是发行方口径；amane 同样把 MGS 放素人第一源、不让它进有码默认表
     # （否则 MIDV 也会去问 MGS），Peach 的等价做法是把素人单列成一种类型。
@@ -118,7 +118,7 @@ ROUTES: dict[str, tuple[str, ...]] = {
 AMANE_OFFICIAL_STAGE = ("prestige", "faleno", "dahlia", "makers", "mgstage")
 #: 发行方与专站那一档。链上排在综合索引前面，取到必填标量字段就短路。FC2 的四个存档站
 #: 按来源分级是 community，但在链上属于这一档：它们只收 FC2，不是综合索引。
-OFFICIAL_STAGE = (*AMANE_OFFICIAL_STAGE, "r18dev", "dmm", "1pondo", "fc2", "fc2cmadb", "fc2ppvdb", "javten",
+OFFICIAL_STAGE = ("av01", *AMANE_OFFICIAL_STAGE, "r18dev", "dmm", "1pondo", "fc2", "fc2cmadb", "fc2ppvdb", "javten",
                   "javarchive")
 #: FC2 那五处是同一次 `LibraryMetadataProvider.fc2()` 里先后问的，合成一档 `fc2`。
 FC2_STAGE = ("fc2", "fc2cmadb", "fc2ppvdb", "javten", "javarchive")
@@ -127,7 +127,7 @@ FC2_STAGE = ("fc2", "fc2cmadb", "fc2ppvdb", "javten", "javarchive")
 FC2_CAST_SITES = ("fc2cmadb", "fc2ppvdb")
 #: 缺标签的行在这几档之间多问一家，见 `settles`。dmm 不在这里：它与 r18.dev 是同一份目录，
 #: r18.dev 答了标量却没给标签时再问 DMM 拿回的还是那一套 genre；它只在 r18.dev 落空时被问。
-OFFICIAL_STAGE_NAMES = ("amane_official", "r18dev", "1pondo", "fc2")
+OFFICIAL_STAGE_NAMES = ("av01", "amane_official", "r18dev", "1pondo", "fc2")
 
 #: 对任何番号都发请求的三家片商站各认哪些番号：（字母前缀，指着这家的写法）。前缀取自本机账本
 #: 2026-09-23 的只读统计——厂牌列写着这一家、同一前缀至少两行；FALENO 另加 amane 标注的同站

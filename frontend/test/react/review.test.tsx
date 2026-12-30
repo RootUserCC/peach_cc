@@ -10,7 +10,7 @@ import * as legacyUi from '@peach/legacy/ui';
 
 import { queryClient } from '../../src/react/query';
 import {
-  commonReviewSources, fieldName, filterReviewRows, groupReviewRows, prefetchReview, REVIEW_DECISION_URL,
+  commonReviewSources, decisionPayload, defaultChoice, fieldName, filterReviewRows, groupReviewRows, prefetchReview, REVIEW_DECISION_URL,
   REVIEW_KEY, REVIEW_PAGE_SIZE, REVIEW_URL, reviewGroupingOptions, settleReviewRows,
   reviewWindow, type ReviewCandidate, type ReviewData, type ReviewRow,
   type DecisionResult,
@@ -150,7 +150,7 @@ it('移除聚焦的复核卡后，优先聚焦后一张，再退到前一张和�
   expect(document.activeElement).toBe(host.querySelector('[role="tabpanel"]'));
 });
 
-it('展开来源依据不选择候选，也不提交资料判定', async () => {
+it('展开来源依据不改变默认候选，也不提交资料判定', async () => {
   const entry = row(1);
   entry.candidates![0]!.catalog_evidence = { runtime: { display_value: '120 分钟' } };
   const { host, fetcher } = await open({ data: review({ sections: { metadata_fields: [entry] } }) });
@@ -159,7 +159,7 @@ it('展开来源依据不选择候选，也不提交资料判定', async () => {
   expect(toggle.getAttribute('aria-expanded')).toBe('false');
   await click(toggle);
   expect(toggle.getAttribute('aria-expanded')).toBe('true');
-  expect([...card.querySelectorAll<HTMLInputElement>('input[type="radio"]')].every(input => !input.checked)).toBe(true);
+  expect([...card.querySelectorAll<HTMLInputElement>('input[type="radio"]')].map(input => input.checked)).toEqual([true, false]);
   expect(fetcher.mock.calls.some(([url]) => url === REVIEW_DECISION_URL)).toBe(false);
   expect(card.textContent).toContain('120 分钟');
 });
@@ -388,13 +388,53 @@ it('批量通过逐条沿用服务端版本回执，并保留其他写入造成�
   expect(cards(host)[0]?.textContent).toContain('资产资料已更改');
 });
 
-it('多来源候选没选来源就批量通过时先说清楚，不替人按下判断', async () => {
-  const { host } = await open();
-  await click(buttonIn(host, '全选本页'));
+const radios = (card: Element) => [...card.querySelectorAll<HTMLInputElement>('input[type="radio"]')];
+
+it('全选全部按每张卡的顺序提交，含未显示的下一页和没有共同来源的卡', async () => {
+  acceptConfirm();
+  const entries = QUEUE.map((_, i) => row(i, [`first-${i}`, `second-${i}`]));
+  const { host, fetcher } = await open({ data: review({ sections: { metadata_fields: entries } }) });
+  expect(boxOf(host, 0)?.checked).toBe(false);
+  await click(radios(cards(host)[0]!)[1]!);
+  await click(buttonIn(host, `全选全部 ${entries.length} 项`));
+  expect(host.textContent).not.toContain('所选项目无共同来源');
+  expect(fetcher.mock.calls.some(([url]) => url === REVIEW_DECISION_URL)).toBe(false);
   await click(buttonIn(host, '通过所选'));
   await settle();
-  expect(statusText(host)).toContain('请先为所选资料选择要采用的来源。');
-  expect(queueOf().sections.metadata_fields).toHaveLength(QUEUE.length);
+  const sent = fetcher.mock.calls.filter(([url]) => url === REVIEW_DECISION_URL)
+    .map(([, init]) => JSON.parse(init!.body as string).candidate_key);
+  expect(sent).toEqual(entries.map((entry, i) => entry.candidates![i === 0 ? 1 : 0]!.candidate_key));
+});
+
+it('全选本组后统一来源仍可单独改选，翻页重绘保留选择', async () => {
+  acceptConfirm();
+  const { host, fetcher } = await open();
+  await click(buttonIn(host, '下一页'));
+  await click(buttonIn(host, '全选本组'));
+  await choose(host.querySelector('button[aria-label="统一选择来源"]'), 'nfo');
+  await click(radios(cards(host)[0]!)[0]!);
+  await click(buttonIn(host, '上一页'));
+  await click(buttonIn(host, '下一页'));
+  expect(radios(cards(host)[1]!)[1]!.checked).toBe(true);
+  await click(buttonIn(host, '通过所选'));
+  await settle();
+  const sent = fetcher.mock.calls.filter(([url]) => url === REVIEW_DECISION_URL)
+    .map(([, init]) => JSON.parse(init!.body as string).candidate_key);
+  expect(sent).toEqual([QUEUE[20]!.candidates![0]!.candidate_key, QUEUE[21]!.candidates![1]!.candidate_key]);
+});
+
+it('单项通过采用首个有效候选，已失效的选择不能自动替换', async () => {
+  const entry = row(1, ['other', 'javdb', 'nfo']);
+  entry.candidates![0]!.candidate_key = '';
+  const choice = defaultChoice(entry);
+  const { host, fetcher } = await open({ data: review({ sections: { metadata_fields: [entry] } }) });
+  await click(buttonIn(cards(host)[0]!, '通过'));
+  const request = fetcher.mock.calls.find(([url]) => url === REVIEW_DECISION_URL)!;
+  expect(JSON.parse(request[1]!.body as string).candidate_key).toBe(entry.candidates![1]!.candidate_key);
+  for (const changed of [row(1, []), row(1, ['nfo']), row(1, ['javdb', 'javdb'])]) {
+    expect(defaultChoice(changed, choice).candidateKey).toBe('');
+    expect(() => decisionPayload('metadata_fields', changed, 'approved', choice)).toThrow();
+  }
 });
 
 it('只读数据库上判定与批量都不给点', async () => {

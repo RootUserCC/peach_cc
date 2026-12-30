@@ -91,7 +91,7 @@ export function ReviewCard(props: ReviewCardProps) {
   const subject = rowSubject(category, row);
   const evidence = rowEvidence(row);
   const tags = rowTags(row);
-  const approvable = canApprove(category, row);
+  const approvable = canApprove(category, row) && (category !== 'metadata_fields' || !!choice.candidateKey);
   const comparison = row.comparison_assets || [];
   const assets = row.preview_assets || [];
   const decisionLabel = REVIEW_DECISION_LABELS[row.decision || ''];

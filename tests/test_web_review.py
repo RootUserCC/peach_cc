@@ -3219,12 +3219,19 @@ class ReviewQueueTests(unittest.TestCase):
             "provider_id": "ABC-001",
             "value": "正式作品标题", "display_value": "正式作品标题", "warnings": [],
         }
+        other = dict(candidate, candidate_key="ABC-001:title:nfo:xyz", source="nfo",
+                     value="另一候选标题", display_value="另一候选标题")
         self.write_metadata_candidates([{
             "item_key": "ABC-001:title", "code": "ABC-001", "query": "ABC-001",
             "field": "title", "field_label": "标题", "current_value": "",
-            "candidates_json": json.dumps([candidate], ensure_ascii=False), "source_count": "1",
+            "candidates_json": json.dumps([other, candidate], ensure_ascii=False), "source_count": "2",
             "status": "candidate", "size_gb": "1", "videos": "1", "fetched_at": "now",
         }])
+        with self.assertRaises(ValueError):
+            rm_review.w_review_decision(self.contract, {
+                "category": "metadata_fields", "item_key": "ABC-001:title",
+                "candidate_key": "expired", "status": "approved",
+            })
         result = rm_review.w_review_decision(self.contract, {
             "category": "metadata_fields", "item_key": "ABC-001:title",
             "candidate_key": candidate["candidate_key"], "status": "approved",

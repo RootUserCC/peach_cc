@@ -326,6 +326,14 @@ def sweep(provider, target, *, snapshots=(), deadline=None, hints=(), route=None
         def checkpoint(sources):
             doc['sources'] = sources
             save()
+        if route != () and getattr(provider,'_priority_code',None)!=target.stem and hasattr(provider,'secrets_root'):
+            from .priority_sources import first
+            from .processing_control import deadline_after
+            if first(provider,target.stem,target,deadline or deadline_after(240),
+                     cached=dict(snapshots).get,backup=backup,allow_db=route is None or 'javdb' in route):
+                doc['complete']=True
+                save()
+                return True
         known = list(snapshots)
         for name, urls in doc.get('hints', {}).items():
             known.append((name, {'id': target.stem, 'cover_urls': urls}))

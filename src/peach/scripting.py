@@ -224,6 +224,12 @@ class HostLimiter:
         key = self._key(url)
         if key is None:
             return
+        from .parallel8 import Lane
+        from .processing_control import CURRENT
+        lane=CURRENT.get()
+        if isinstance(lane,Lane):
+            before=time.monotonic()
+            paused=lane.task_clock.paused_seconds
         with self._locks[key]:
             now = self._clock()
             delay = self._next[key] - now
@@ -234,3 +240,5 @@ class HostLimiter:
                 shared.take(self._intervals[key])
                 now = self._clock()
             self._next[key] = now + self._intervals[key]
+        if isinstance(lane,Lane):
+            lane.queue_seconds+=max(0,time.monotonic()-before-(lane.task_clock.paused_seconds-paused))

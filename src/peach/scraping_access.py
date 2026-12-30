@@ -87,6 +87,7 @@ SOURCES = {
     # 回 200 的验证页由解析器认成 `cloudflare_challenge`，经 `SourceTransport.hold` 进同一份记录。
     # `session`：公开采集也带上用户在采集设置里贴的 Cookie。javdb 有登录墙，JavBus 有年龄门，
     # 不带只回确认页；Cookie 由用户在浏览器里过门或登录后贴进来，Peach 不读浏览器的 Cookie 库。
+    "av01": {"label": "AV01", "domains": ("av01.tv","av01.media","files.iw01.xyz"), "login": "https://av01.media/", "blocked_pause": 6*3600},
     "javdb": {"label": "JavDB", "domains": ("javdb.com", "jdbstatic.com", "jdbimgs.com"), "login": "https://javdb.com/",
               "cookie": True, "session": True, "account": True, "blocked_pause": 6 * 3600},
     "javbus": {"label": "JavBus", "domains": ("javbus.com",), "login": "https://www.javbus.com/", "cookie": True,
@@ -643,6 +644,8 @@ class SourceTransport:
                     response = self._request(request, timeout, max_bytes)
             if response.status not in {301, 302, 303, 307, 308} or not response.headers.get("location"):
                 return response
+            if source_for(request.url) == "av01":
+                return response  # Only the already verified canonical HTTPS endpoint is queried.
             target = urljoin(request.url, response.headers["location"])
             target_url = urlsplit(target)
             if target_url.scheme != "https":
@@ -676,6 +679,11 @@ class SourceTransport:
         return ''
 
     def _request(self, request: HttpRequest, timeout: float, max_bytes: int):
+        if (admission := getattr(self, 'admission', None)) is not None:
+            return admission.request(self, request, timeout, max_bytes)
+        return self._single_request(request, timeout, max_bytes)
+
+    def _single_request(self, request: HttpRequest, timeout: float, max_bytes: int):
         """闸门到顶的三句话都写「本趟」和「再跑一次接着采」：这三条按任务重新计数，
         读的人要据以决定的是「现在重跑一遍」，不是去查哪里还有配额。"""
         source = source_for(request.url)
@@ -850,7 +858,7 @@ class SourceTransport:
             client = httpx.Client(**peach_proxy.client_options(self.root), follow_redirects=False,
                                   headers={"User-Agent": USER_AGENT})
         # 登录检查与自动账号重试需要在发出下一跳前核对主机。
-        check_redirect = self.redirect_hosts is not None or (
+        check_redirect = source == "av01" or self.redirect_hosts is not None or (
             source == "javdb" and self.javdb_account_fallback and sends_cookie(source))
         return HttpxTransport(client, owns_client=True, follow_redirects=not check_redirect)
 

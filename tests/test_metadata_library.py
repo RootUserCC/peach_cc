@@ -63,7 +63,7 @@ def wait_while_running(done, *threads, until=None):
 
 
 def stub_provider():
-    """只关心 r18.dev 那一档的用例用它：DMM 兜底与综合索引那两档按「没有」桩掉。
+    """只关心 r18.dev 那一档的用例用它：AV01、DMM 与综合索引按「没有」桩掉。
 
     来源链在 r18.dev 没给全必填标量时会接着问 DMM，再问综合索引（`peach.metadata_routes`）。
     桩不给答复，那几问拿到的是 Mock 的自动属性，报出来的错和被测行为无关。
@@ -72,7 +72,7 @@ def stub_provider():
     provider = Mock()
 
     def dmm_has_nothing(code, source='r18dev', **_):
-        if source in ('dmm', 'javdb'):
+        if source in ('av01', 'dmm', 'javdb'):
             raise NotFound(*relayed('HTTP 404'))
         return DEFAULT
 
@@ -1470,7 +1470,7 @@ class LibraryNfoTests(unittest.TestCase):
         self.assertEqual(result['covers'], 1)
         provider.cover.assert_not_called()
         self.assertEqual([call.args for call in provider.query.call_args_list],
-                         [('ABW-358', 'r18dev'), ('ABW-358', 'dmm')])
+                         [('ABW-358', 'av01'), ('ABW-358', 'r18dev'), ('ABW-358', 'dmm')])
         self.assertIn('deadline', provider.query.call_args.kwargs)
         groups = read_rows(self.root / 'generated/library-metadata-field-candidates.csv')
         studio = next(row for row in groups if row['field'] == 'studio')
@@ -1480,7 +1480,7 @@ class LibraryNfoTests(unittest.TestCase):
         self.assertEqual(second['status'], 'complete')
         self.assertEqual(second['candidates'], result['candidates'])
         self.assertEqual([call.args for call in provider.query.call_args_list],
-                         [('ABW-358', 'r18dev'), ('ABW-358', 'dmm')])
+                         [('ABW-358', 'av01'), ('ABW-358', 'r18dev'), ('ABW-358', 'dmm')])
         asked = (provider.query.call_count, provider.community.call_count, provider.amane.call_count)
         process_library(config, db, self.root / 'generated', self.root / 'covers', provider_factory=factory)
         self.assertEqual((provider.query.call_count, provider.community.call_count, provider.amane.call_count),
@@ -1639,7 +1639,7 @@ class LibraryNfoTests(unittest.TestCase):
         candidates.unlink()
         process_library(config, db, self.root / 'generated', self.root / 'covers', provider_factory=factory)
         self.assertEqual(list(read_rows(candidates, missing_ok=True)), [])
-        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['r18dev', 'javdb'])
+        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['av01', 'r18dev', 'javdb'])
 
     @windows_ledger_roots
     def test_a_performer_marker_is_not_a_content_tag_the_ledger_already_has(self):
@@ -1760,7 +1760,7 @@ class LibraryNfoTests(unittest.TestCase):
             'title': '標題', 'maker': 'エスワン ナンバーワンスタイル', 'release_date': '2021-05-07',
             'genres': ['巨乳'], 'actresses': [{'japanese_name': '葵つかさ'}]},
             javdb={'id': 'SSIS-057', 'genres': ['高跟鞋', '絲襪', '待收錄分類']})
-        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['javdb'])
+        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['av01', 'javdb'])
         provider.community.assert_not_called()
         tags = next(row for row in rows if row['field'] == 'tags')
         candidate = next(c for c in json.loads(tags['candidates_json']) if c['source'] == 'javdb')
@@ -1775,7 +1775,7 @@ class LibraryNfoTests(unittest.TestCase):
             'title': '標題', 'maker': 'エスワン ナンバーワンスタイル', 'release_date': '2021-05-07',
             'genres': ['巨乳'], 'actresses': [{'japanese_name': '葵つかさ'}]})
         self.assertEqual(provider.amane.call_args.kwargs['route'], ('makers',))
-        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['javdb'])
+        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['av01', 'javdb'])
         provider.community.assert_not_called()
         title = next(row for row in rows if row['field'] == 'title')
         self.assertEqual([candidate['source'] for candidate in json.loads(title['candidates_json'])], ['makers'])
@@ -1788,7 +1788,7 @@ class LibraryNfoTests(unittest.TestCase):
             'actresses': [{'japanese_name': '女優'}]},
             r18dev={'id': 'FSDSS-437', 'genres': ['巨乳']})
         self.assertEqual(provider.amane.call_args.kwargs['route'], ('faleno',))
-        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['r18dev', 'javdb'])
+        self.assertEqual([call.args[1] for call in provider.query.call_args_list], ['av01', 'r18dev', 'javdb'])
         provider.community.assert_not_called()
         tags = next(row for row in rows if row['field'] == 'tags')
         self.assertEqual({candidate['source'] for candidate in json.loads(tags['candidates_json'])}, {'r18dev'})
@@ -2099,7 +2099,8 @@ class LibraryNfoTests(unittest.TestCase):
     def test_javdb_keeps_its_own_host_interval_on_both_of_its_hosts(self):
         """这一档的节奏由用户定，改动要连图床一起改：页面与图分别落在两个主机上。"""
         from peach.library_processing import SOURCE_INTERVALS
-        self.assertEqual(SOURCE_INTERVALS, {'javdb.com': 3.0, 'jdbstatic.com': 3.0})
+        self.assertEqual(SOURCE_INTERVALS, {'javdb.com': 3.0, 'jdbstatic.com': 3.0,
+                                            'www.av01.media': 0.5, 'av01.media': 0.5, 'av01.tv': 0.5})
 
     def test_every_provider_waits_on_one_shared_host_interval(self):
         """想要作品资料采集、新作资料采集与资料处理各起一个 provider；同时跑时问 javdb 也要排同一条队。"""
@@ -2426,9 +2427,9 @@ class LibraryNfoTests(unittest.TestCase):
                                  provider_factory=Mock(return_value=provider))
         self.assertEqual(result['status'], 'complete')
         self.assertEqual(result['identified'], 2)
-        # r18.dev 只答了厂牌，链接着问 DMM 兜底；两问都只为 ABW-001 发。
+        # r18.dev 只答了厂牌，链接着问 DMM 兜底；三问都只为 ABW-001 发。
         self.assertEqual([item.args[:2] for item in provider.query.call_args_list],
-                         [('ABW-001', 'r18dev'), ('ABW-001', 'dmm')])
+                         [('ABW-001', 'av01'), ('ABW-001', 'r18dev'), ('ABW-001', 'dmm')])
         self.assertEqual([item.args[0] for item in provider.cover.call_args_list], ['ABW-001'])
 
     @windows_ledger_roots
@@ -2478,7 +2479,7 @@ class LibraryNfoTests(unittest.TestCase):
                                  provider_factory=Mock(return_value=provider))
         self.assertEqual(result['status'], 'complete')
         self.assertEqual([item.args[:2] for item in provider.query.call_args_list],
-                         [('ABW-001', 'r18dev'), ('ABW-001', 'dmm')])
+                         [('ABW-001', 'av01'), ('ABW-001', 'r18dev'), ('ABW-001', 'dmm')])
         self.assertEqual([item.args[0] for item in provider.fc2.call_args_list], ['FC2-PPV-1239052'])
         self.assertEqual(sorted(item.args[0] for item in provider.cover.call_args_list),
                          ['ABW-001', 'FC2-PPV-1239052'])
@@ -2763,7 +2764,7 @@ class LibraryNfoTests(unittest.TestCase):
         # r18dev 的整份答复已在待批候选表；重试不重复该来源。DMM 尚未给过候选，
         # 社区档在重试时可以再查此前只说过「没有」的 JavDB。
         retry_sources = [call.args[1] for call in provider.query.call_args_list[1:]]
-        self.assertEqual(retry_sources, ['dmm'])
+        self.assertEqual(retry_sources, ['av01', 'dmm'])
         provider.community.assert_called_once()
         self.assertIn('javdb', provider.community.call_args.kwargs['route'])
         rows = {row['field']: json.loads(row['candidates_json'])
@@ -3106,7 +3107,7 @@ class LibraryNfoTests(unittest.TestCase):
         provider = stub_provider()
 
         def answer(code, source='r18dev', **_):
-            if source == 'dmm':
+            if source in ('av01', 'dmm'):
                 raise NotFound(*relayed('HTTP 404'))
             raise SourceFailure(FailureReason.CLOUDFLARE_CHALLENGE, 'errors.scrapingAccess.challengeTimedOut')
 
@@ -3849,7 +3850,9 @@ class LibraryWatchdogTests(unittest.TestCase):
         config = self._config(media)
         provider = self._provider()
         # ABW-101 在 r18.dev 那一问就用尽预算；ABW-102 的 r18.dev 只答厂牌，接着问 DMM 兜底。
-        provider.query.side_effect = [DeadlineExceeded('errors.javCoverFetch.deadline'), provider.query.return_value, NotFound(*relayed('HTTP 404'))]
+        provider.query.side_effect = [NotFound(*relayed('HTTP 404')), DeadlineExceeded('errors.javCoverFetch.deadline'),
+                                      NotFound(*relayed('HTTP 404')), provider.query.return_value,
+                                      NotFound(*relayed('HTTP 404'))]
         result = process_library(config, db, self.root / 'generated', self.root / 'covers',
                                  provider_factory=lambda: provider)
         with closing(sqlite3.connect(db)) as connection:
@@ -3858,7 +3861,8 @@ class LibraryWatchdogTests(unittest.TestCase):
         self.assertEqual(result['status'], 'failed')
         self.assertEqual(result['outcome'], 'partial')
         self.assertEqual([item.args for item in provider.query.call_args_list],
-                         [('ABW-101', 'r18dev'), ('ABW-102', 'r18dev'), ('ABW-102', 'dmm')])
+                         [('ABW-101', 'av01'), ('ABW-101', 'r18dev'),
+                          ('ABW-102', 'av01'), ('ABW-102', 'r18dev'), ('ABW-102', 'dmm')])
         self.assertEqual(provider.reset.call_count, 1)
 
     @windows_ledger_roots

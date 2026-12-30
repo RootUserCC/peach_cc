@@ -230,6 +230,33 @@ def crop_inputs(path: Path, width: int, height: int) -> dict:
                 portrait=portrait, front=front, spine=spine, text_across=across)
 
 
+def _repair_map(fn,items):
+    import os, contextvars
+    from concurrent.futures import ThreadPoolExecutor
+    from .task_control import CURRENT,checkpoint
+    control=CURRENT.get()
+    mode=getattr(control,'mode','standard')
+    workers=1 if os.environ.get('PEACH_PREFETCH','1')=='1' else {'high':4,'standard':2}.get(mode,1)
+    if workers==1:
+        yield from map(fn,items)
+        return
+    from collections import deque
+    def invoke(item):
+        checkpoint('scan')
+        return fn(item)
+    pool=ThreadPoolExecutor(workers,thread_name_prefix='Repair')
+    try:
+        queue=deque()
+        for item in items:
+            checkpoint('scan')
+            queue.append(pool.submit(contextvars.copy_context().run,invoke,item))
+            if len(queue)>=workers*2:
+                yield queue.popleft().result()
+        while queue:yield queue.popleft().result()
+    finally:
+        pool.shutdown(wait=True,cancel_futures=True)
+
+
 def recrop(directory: Path, todo: list[tuple[Path, tuple[int, int]]], *, write: bool = True,
            pace=None, backup: Path | None = None) -> list[tuple[Path, dict, dict | None]]:
     """按当前判据重算 `todo` 的取景边车：(路径, 新边车, 旧边车)。
@@ -238,8 +265,11 @@ def recrop(directory: Path, todo: list[tuple[Path, tuple[int, int]]], *, write: 
     边车里已记着番号框的学。`pace(n)` 每算完一张报一次；`backup` 给了就在改写前备份整组。
     """
     inputs = {}
-    for index, (path, (width, height)) in enumerate(todo, 1):
-        inputs[path] = crop_inputs(path, width, height)
+    def collect(item):
+        path,size=item
+        return path,crop_inputs(path,*size)
+    for index,(path,value) in enumerate(_repair_map(collect,todo),1):
+        inputs[path]=value
         if pace is not None:
             pace(index, first=True)
     redone = {path.stem for path in inputs}
@@ -333,6 +363,16 @@ class CoverRepair:
         """后台服务的启动：等一会儿，估算，有待处理的就开工。服务装配时随其他后台服务一起调。"""
         if self._service is not None and self._service.is_alive():
             return
+        # Preserve explicit pause/cancel across restarts. Manual begin remains available.
+        db=getattr(getattr(self.runs,'database',None),'db_path',None)
+        if isinstance(db,(Path,str)) and Path(db).is_file():
+            import sqlite3
+            from contextlib import closing
+            from .task_control import requested
+            with closing(sqlite3.connect(Path(db).resolve().as_uri()+'?mode=ro',uri=True)) as con:
+                latest=con.execute('SELECT id FROM task_run WHERE task_key=? ORDER BY id DESC LIMIT 1',(TASK_KEY,)).fetchone()
+            if latest and requested(Path(db),latest[0]) in ('pause','cancel'):
+                return
         self._stopping.clear()
         wait = self.START_DELAY if delay is None else delay
         self._service = threading.Thread(target=self._automatic, args=(wait,), name='cover-artwork-service',
@@ -526,22 +566,31 @@ class CoverRepair:
 
         checked = self._checked()
         attempted: set[str] = set()
-        transport = HostLimitedTransport(SourceTransport(self.secrets_root), 1.0)
-
-        def judge_all(items) -> None:
-            for path, _ in items:
+        from .library_processing import SOURCE_LIMITER,source_budget
+        from .parallel8 import Admission
+        quota=source_budget(getattr(self.database,'database',None))
+        transport=HostLimitedTransport(quota.transport(self.secrets_root),2,limiter=SOURCE_LIMITER)
+        admission=Admission(transport.inner)
+        def perform(item):
+            path=item[0]
+            if self._stopping.is_set():raise Cancelled()
+            raw=quota.transport(self.secrets_root)
+            raw.admission=admission
+            try:
+                evidence=eligible(path,every=False,named=False)
+                if evidence is None:return path,None
+                return path,judge(path,evidence,HostLimitedTransport(raw,2,limiter=SOURCE_LIMITER),backup)
+            except InterruptedError:raise
+            except Exception:return path,False
+            finally:raw.close()
+        def judge_all(items):
+            for path,result in _repair_map(perform,items):
                 step()
                 attempted.add(path.stem)
-                try:
-                    evidence = eligible(path, every=False, named=False)
-                    if evidence is None:
-                        continue
-                    result = judge(path, evidence, transport, backup)
-                except Exception:  # noqa: BLE001 — 一部取不到不影响其余几部，下次再点重试
-                    LOGGER.warning('Cover repair could not judge %s', path.stem, exc_info=True)
-                    transport.renew()
-                    counts['failed'] += 1
+                if result is False:
+                    counts['failed']+=1
                     continue
+                if result is None:continue
                 counts['judged'] += result['status'] == 'judged'
                 counts['sleeves'] += bool(result.get('package'))
                 # 没有竖版图，或竖版图太小比不出结论（老片只有 147×200）：判完仍够补判条件，记下这张图的尺寸，
@@ -568,11 +617,17 @@ class CoverRepair:
             judge_all(more)
         finally:
             transport.close()
-        for path in (self.plan()['face'] if detector is not None else ()):
+        import threading
+        local=threading.local()
+        def detect(path):
+            if self._stopping.is_set():raise Cancelled()
+            if not path.is_file() or not face_stale(path,parts=parts is not None):return path,None,None
+            if not hasattr(local,'model'):local.model=FaceDetector(allow_download=False)
+            stamp=path.stat()
+            return path,face_of(path,local.model,parts),(stamp.st_size,stamp.st_mtime_ns)
+        for path,found,stamp in _repair_map(detect,self.plan()['face'] if detector is not None else ()):
             step()
-            if not path.is_file() or not face_stale(path, parts=parts is not None):
-                continue
-            found = face_of(path, detector, parts)
+            if not path.is_file() or stamp!=(path.stat().st_size,path.stat().st_mtime_ns):continue
             if found is None:
                 continue
             back_up(path, backup)
@@ -591,26 +646,30 @@ class CoverRepair:
         from .processing_control import deadline_after
         from .task_control import Cancelled
         db = getattr(self.database, 'database', None)
-        provider = background_provider(self.secrets_root, budget=source_budget(db))
+        from .parallel8 import Admission
+        quota=source_budget(db)
+        provider=background_provider(self.secrets_root,budget=quota)
+        gate=Admission(provider.transport.inner)
+        def review(path):
+            if self._stopping.is_set():raise Cancelled()
+            if provider.budget_spent():return path,None
+            worker=background_provider(self.secrets_root,budget=quota)
+            worker.admission=worker.transport.inner.admission=gate
+            try:
+                lookup=self._stock_lookup(path,measure_image_file(path),cover_review.review_status(path))
+                if lookup is None:return path,False
+                return path,cover_review.sweep(worker,path,**lookup,
+                    deadline=deadline_after(ACTION_BUDGETS['fetching_cover']),backup=backup)
+            except InterruptedError:raise
+            except Exception:return path,None
+            finally:worker.close()
         try:
-            for path in paths:
-                if provider.budget_spent():
-                    self._review_pending = True
-                    break
+            for path,changed in _repair_map(review,paths):
                 step()
-                try:
-                    lookup = self._stock_lookup(path, measure_image_file(path), cover_review.review_status(path))
-                    if lookup is None:
-                        continue
-                    changed = cover_review.sweep(
-                        provider, path, **lookup,
-                        deadline=deadline_after(ACTION_BUDGETS['fetching_cover']), backup=backup)
-                except Cancelled:
-                    raise
-                except Exception:
-                    LOGGER.warning('Cover source review failed for %s', path.stem, exc_info=True)
-                    counts['failed'] += 1
-                    self._review_pending = True
+                if changed is None:
+                    self._review_pending=True
+                    if provider.budget_spent():break
+                    counts['failed']+=1
                     continue
                 counts['upgraded'] += changed
                 if cover_review.review_result(path) is False:
